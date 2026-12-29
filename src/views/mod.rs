@@ -416,8 +416,6 @@ impl MyHopeViews {
                 host::open_settings(None)?;
                 Ok(())
             }
-            // 选择同步目标（工作空间/分支）：原版设置页里的交互挪到这里。
-            ClientMessage::Target => self.pick_sync_target(),
             // 搜索类消息不应到达面板，忽略即可。
             ClientMessage::Search { .. }
             | ClientMessage::More
@@ -460,7 +458,7 @@ impl MyHopeViews {
 
     /// 面板「同步选中」：把勾选端点经桥接送入 [SyncService] 增量同步，并刷新状态。
     fn sync_checked_endpoints(&mut self) -> Result<(), Error> {
-        let (model_groups, checked, target) = {
+        let (model_groups, checked) = {
             let scan = self.scan.as_ref().ok_or_else(|| Error::from("尚未扫描，无法同步"))?;
             let checked: BTreeSet<String> = self.panel.snapshot.checked.iter().cloned().collect();
             if checked.is_empty() {
@@ -472,8 +470,14 @@ impl MyHopeViews {
                 self.toast("勾选的端点已不在扫描结果中，请先刷新")?;
                 return Ok(());
             }
-            (bridge::controller_groups(&filtered), checked, Self::current_target_collection())
+            (bridge::controller_groups(&filtered), checked)
         };
+
+        // 对齐旧插件：同步前先选择同步目标（工作空间/分支），用户取消则中止同步。
+        if !self.choose_sync_target()? {
+            return Ok(());
+        }
+        let target = Self::current_target_collection();
 
         let mut client = service::build_client().map_err(|e| Error::from(e))?;
         let project_name = self.project_name_for_sync();
@@ -589,9 +593,9 @@ impl MyHopeViews {
         Ok(())
     }
 
-    /// 面板「设置目标」：以选择向导选择同步工作空间与分支（TargetPicker 的视图内移植）。
-    fn pick_sync_target(&mut self) -> Result<(), Error> {
-        let target = Self::current_target_collection();
+    /// 选择同步目标（工作空间/分支）：对齐旧插件，同步前先让用户选目标。
+    /// 返回是否确认了目标（用户在任意一个选择处取消 → `false`，调用方应中止同步）。
+    fn choose_sync_target(&mut self) -> Result<bool, Error> {
         let mut client = service::build_client().map_err(|e| Error::from(e))?;
         let (acc, app) =
             service::resolve_client_binding(&mut client).map_err(Error::from)?;
@@ -612,7 +616,7 @@ impl MyHopeViews {
             })
             .collect();
         let Some(workspace_id) = host::pick("选择同步工作空间", &ws_items)? else {
-            return Ok(()); // 取消
+            return Ok(false); // 取消
         };
         settings::set_project_workspace_id(&workspace_id);
 
@@ -621,8 +625,8 @@ impl MyHopeViews {
             .list_branches(&acc, &app, 1, 50)
             .map_err(|e| Error::from(format!("获取分支失败: {}", e.message)))?;
         if branches.is_empty() {
-            self.toast("工作空间中还没有分支，执行同步时将自动创建")?;
-            return Ok(());
+            // 无分支：允许继续，执行同步时会自动创建
+            return Ok(true);
         }
         let br_items: Vec<PickItem> = branches
             .iter()
@@ -633,19 +637,13 @@ impl MyHopeViews {
             })
             .collect();
         let Some(branch_id) = host::pick("选择同步分支", &br_items)? else {
-            return Ok(());
+            return Ok(false);
         };
         if let Some(b) = branches.iter().find(|b| b.id == branch_id) {
             settings::set_project_branch_id(&branch_id);
             settings::set_project_branch_name(&b.name);
         }
-
-        let target_hint = match &target {
-            Some(t) => format!("，目标集合 {t}"),
-            None => "（根级）".to_string(),
-        };
-        self.toast(&format!("同步目标已设置：工作空间 + 分支{target_hint}"))?;
-        Ok(())
+        Ok(true)
     }
 
     /// 编辑器上下文菜单的「复制」命令：由光标定位到所在方法，输出对应文本到剪贴板。
@@ -771,8 +769,7 @@ impl MyHopeViews {
             | ClientMessage::SyncSelected
             | ClientMessage::CheckSync
             | ClientMessage::Export
-            | ClientMessage::Settings
-            | ClientMessage::Target => Ok(()),
+            | ClientMessage::Settings => Ok(()),
         }
     }
 
@@ -1379,9 +1376,15 @@ public class UserController {
             },
             &invocation,
         ).unwrap();
+        // 同步前会先选目标（对齐旧插件）：依次应答工作空间 → 分支两个选择弹窗
+        host.answer_next_prompt(Some(&["ws_1"]));
+        host.answer_next_prompt(Some(&["br_1"]));
         views.handle_panel(ClientMessage::SyncSelected, &invocation).unwrap();
         // 同步成功 → 该端点被标记为已同步
         assert_eq!(views.statuses.get(&key), Some(&SyncStatus::SYNCED));
+        // choose_sync_target 写回了所选工作空间与分支
+        assert_eq!(settings::project_workspace_id(), "ws_1");
+        assert_eq!(settings::project_branch_id(), "br_1");
     }
 
     #[test]

@@ -199,9 +199,6 @@ pub const PANEL_JS: &str = r#"
     selectedCell = null;
     post({ op: "export" });
   });
-  document.getElementById("btn-target").addEventListener("click", function () {
-    post({ op: "target" });
-  });
   document.getElementById("btn-sync").addEventListener("click", function () {
     post({ op: "sync-selected" });
   });
@@ -741,7 +738,6 @@ pub fn panel_document(boot_json: &str, labels: &crate::views::i18n::Labels, them
   <button id="btn-columns">{button_columns}</button>
   <div class="popup" id="column-pop"></div>
   <button id="btn-settings">{button_settings}</button>
-  <button id="btn-target">{button_target}</button>
 </div>
 <div class="filterbar">
   <span>{button_select_label}</span>
@@ -788,7 +784,6 @@ window.__MYHOPE__ = {boot};
         filter_placeholder = labels.filter_placeholder,
         filter_synced_only = labels.filter_synced_only,
         status_copy_hint = labels.status_copy_hint,
-        button_target = labels.button_target,
     )
 }
 

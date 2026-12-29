@@ -35,7 +35,6 @@ pub struct Labels {
     pub button_columns: &'static str,
     pub button_export: &'static str,
     pub button_settings: &'static str,
-    pub button_target: &'static str,
 
     pub status_ready: &'static str,
     pub status_copy_hint: &'static str,
@@ -102,7 +101,6 @@ macro_rules! labels_zh {
             button_columns: "设置列显隐",
             button_export: "导出 CSV",
             button_settings: "设置（插件项）",
-            button_target: "同步目标",
 
             status_ready: "就绪，点击\"刷新\"扫描",
             status_copy_hint: "按 Ctrl+C 复制单元格",
@@ -171,7 +169,6 @@ macro_rules! labels_en {
             button_columns: "Columns",
             button_export: "Export CSV",
             button_settings: "Settings",
-            button_target: "Sync Target",
 
             status_ready: "Ready. Click \"Refresh\" to scan.",
             status_copy_hint: "Ctrl+C copies the cell",
