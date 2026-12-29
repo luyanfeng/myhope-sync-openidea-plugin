@@ -5,7 +5,17 @@
 //! - MyHope 服务端契约：`MyHopeRequest` 系列、`SnapshotItem`、工作空间/分支/水位/PR/绑定/oplog 结果
 //!   （snake_case 序列化，与 myhope-pr-server Zod schema 一致）
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// serde helper：字段缺失或值为 `null` 时退化为 [T::default]（服务端快照把空参数组下发为 null，
+/// 而 `#[serde(default)]` 只对字段缺失生效）。
+pub(crate) fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 // ====================================================================
 //  本地端点模型（spring/parser.rs 的产出）
@@ -339,9 +349,9 @@ pub struct SnapshotItem {
     pub method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "null_to_default", skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<MyHopeParam>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "null_to_default", skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<MyHopeHeader>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<MyHopeAuth>,
@@ -353,7 +363,7 @@ pub struct SnapshotItem {
     pub test_script: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(rename = "request_variables", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "request_variables", default, deserialize_with = "null_to_default", skip_serializing_if = "Vec::is_empty")]
     pub request_variables: Vec<MyHopeVariable>,
 }
 
@@ -579,6 +589,8 @@ pub struct MyHopeBinding {
 /// 请勿使用 [valid] 作为有效性依据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokenInfo {
+    /// 服务端实际不下发该字段，缺失时恒为 false；绑定有效性以 HTTP 200 判断。
+    #[serde(default)]
     pub valid: bool,
     #[serde(rename = "access_instance_id")]
     pub access_instance_id: Option<String>,
@@ -687,6 +699,19 @@ mod tests {
         assert_eq!(json["v"], "17");
         assert_eq!(json["method"], "GET");
         assert_eq!(json["responses"].as_object().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn token_info_parses_without_valid_field() {
+        // 真实服务端（本地调试实例）返回：无 valid 字段 + 额外展示字段，都能容错解析
+        let raw = r#"{"access_instance_id":"acc_c94322c721c8","access_instance_name":"演示接入实例","created_at":"2026-12-29T06:05:17.862421Z","email":"abc@163.com","expires_at":"2027-12-29T06:05:17.862421Z","last_used_at":"2026-12-29T06:18:09.941348Z","myhope_binding":{"myhope_instance_id":"mh_x","myhope_user_id":"idea_y","myhope_user_name":"Tester"},"permanent":false,"remaining_days":364,"token_id":"api-tok_x","token_name":"演示"}"#;
+        let info: TokenInfo = serde_json::from_str(raw).unwrap();
+        assert!(!info.valid); // 缺失 → 恒 false（业务以 HTTP 200 判断，勿用此字段）
+        assert_eq!(info.access_instance_id.as_deref(), Some("acc_c94322c721c8"));
+        assert_eq!(info.expires_at.as_deref(), Some("2027-12-29T06:05:17.862421Z"));
+        let binding = info.myhope_binding.unwrap();
+        assert_eq!(binding.instance_id.as_deref(), Some("mh_x"));
+        assert_eq!(binding.user_id.as_deref(), Some("idea_y"));
     }
 
     #[test]

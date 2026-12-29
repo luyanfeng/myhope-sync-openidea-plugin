@@ -529,7 +529,7 @@ impl MyHopeDataConverter {
                         parent_id.as_deref(),
                         json!({
                             "title": item.title,
-                            "description": item.description,
+                            "description": opt_to_string(&item.description),
                         }),
                     );
                 }
@@ -576,18 +576,21 @@ impl MyHopeDataConverter {
     }
 
     /// 生成 create_request 的 payload（必带 title/method/endpoint + 其余白名单字段可为空/默认）。
+    ///
+    /// 服务端 op 白名单要求 method/endpoint/脚本位/description 均为 String（拒绝 null），
+    /// 本地 Option 空串兜底由 [opt_to_string] 统一处理。
     fn build_create_request_payload(&self, item: &SnapshotItem) -> Value {
         json!({
             "title": item.title,
-            "method": item.method,
-            "endpoint": item.endpoint,
+            "method": opt_to_string(&item.method),
+            "endpoint": opt_to_string(&item.endpoint),
             "params": to_json_structure(&item.params),
             "headers": to_json_structure(&item.headers),
             "auth": to_json_structure(&item.auth),
             "body": to_json_structure(&item.body),
-            "pre_request_script": item.pre_request_script,
-            "test_script": item.test_script,
-            "description": item.description,
+            "pre_request_script": opt_to_string(&item.pre_request_script),
+            "test_script": opt_to_string(&item.test_script),
+            "description": opt_to_string(&item.description),
             "request_variables": to_json_structure(&item.request_variables),
         })
     }
@@ -602,8 +605,11 @@ impl MyHopeDataConverter {
         if local.title != server.title {
             updates.push(("update_title".into(), json!({ "title": local.title })));
         }
-        if local.description != server.description {
-            updates.push(("update_description".into(), json!({ "description": local.description })));
+        if !descriptions_equal(&local.description, &server.description) {
+            updates.push((
+                "update_description".into(),
+                json!({ "description": opt_to_string(&local.description) }),
+            ));
         }
         updates
     }
@@ -636,8 +642,11 @@ impl MyHopeDataConverter {
         if to_json_structure(&local.auth) != to_json_structure(&server.auth) {
             updates.push(("update_auth".into(), json!({ "auth": to_json_structure(&local.auth) })));
         }
-        if local.description != server.description {
-            updates.push(("update_description".into(), json!({ "description": local.description })));
+        if !descriptions_equal(&local.description, &server.description) {
+            updates.push((
+                "update_description".into(),
+                json!({ "description": opt_to_string(&local.description) }),
+            ));
         }
         if to_json_structure(&local.request_variables) != to_json_structure(&server.request_variables)
         {
@@ -755,6 +764,17 @@ impl MyHopeDataConverter {
 /// 与快照契约一致：`MyHopeBody` 保留 null 字段，不丢 contentType/auth 空值。
 fn to_json_structure<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// 服务端 op 白名单的 String 字段统一空串兜底：Option 为 None（如 request 的 method/endpoint/
+/// 脚本位/description）时输出 ""，避免 `null` 触发 422 `invalid_op_payload`。
+/// 与 [descriptions_equal] 搭配使用，保证本地 None 与服务端 "" 不会产生永久差异（幂等）。
+fn opt_to_string(opt: &Option<String>) -> String {
+    opt.as_deref().unwrap_or("").to_string()
+}
+
+fn descriptions_equal(a: &Option<String>, b: &Option<String>) -> bool {
+    a.as_deref().unwrap_or("") == b.as_deref().unwrap_or("")
 }
 
 /// 本地集合 id → 已落库的服务端实体 id；未映射（父尚未处理/新建）时回退到本地 id。

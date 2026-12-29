@@ -525,13 +525,19 @@ impl MyHopeClient {
         body: Option<&Value>,
         ok_statuses: &[u16],
     ) -> Result<Value> {
+        let mut headers = vec![
+            ("X-API-Token".to_string(), self.api_token.clone()),
+            ("X-MyHope-Instance-ID".to_string(), self.instance_id.clone()),
+        ];
+        // 与原插件 MyHopeClient.buildRequest 一致：仅当有请求体时声明 JSON Content-Type
+        // （服务端对无该头的 JSON body 返回 415）。
+        if body.is_some() {
+            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+        }
         let req = HttpRequest {
             method: method.to_string(),
             url: self.build_uri(path, query),
-            headers: vec![
-                ("X-API-Token".to_string(), self.api_token.clone()),
-                ("X-MyHope-Instance-ID".to_string(), self.instance_id.clone()),
-            ],
+            headers,
             body: body.map(|b| serde_json::to_vec(b).expect("serialize body")),
             timeout_ms: Some(30_000),
         };
@@ -603,6 +609,7 @@ fn parse_vec<T: DeserializeOwned>(el: &Value) -> Result<Vec<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::model::ItemType;
 
     /// 构造一个指向 "https://myhope.example" 的 mock 传输客户端。
     fn mock_client(
@@ -658,6 +665,25 @@ mod tests {
         assert!(req.headers.contains(&("X-API-Token".into(), "api-tok_test".into())));
         assert!(req.headers.contains(&("X-MyHope-Instance-ID".into(), "mh_test_instance".into())));
         assert!(req.body.is_none());
+        // 无 body 的 GET 不带 Content-Type（与原插件一致）
+        assert!(!req.headers.iter().any(|(k, _)| k == "Content-Type"));
+    }
+
+    #[test]
+    fn request_body_sets_content_type_json() {
+        let captured: std::sync::Arc<std::sync::Mutex<Option<HttpRequest>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let cap = captured.clone();
+        let mut client = mock_client(move |req| {
+            *cap.lock().unwrap() = Some(req.clone());
+            Ok(ok_json(200, r#"{"ok":true,"access_instance_id":"acc_9","user_app_id":"app_8"}"#))
+        })
+        .with_identity("user_1", "张三");
+        let _ = client.bind_myhope();
+        let req = captured.lock().unwrap().take().unwrap();
+        assert!(req.headers.contains(&("Content-Type".into(), "application/json".into())));
+        // bind 带 body
+        assert!(req.body.is_some());
     }
 
     #[test]
@@ -733,6 +759,41 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "hc_1");
         assert_eq!(items[0].title, "User");
+    }
+
+    #[test]
+    fn get_snapshot_tolerates_null_collection_fields() {
+        // 真实服务端把 collection 的空参数组/脚本位下发为 null，必须容错为默认空值
+        let client = mock_client(|_| {
+            Ok(ok_json(
+                200,
+                r#"{"data":[
+                    {"id":"hc_1","parent_id":null,"next_entity_id":"hr_9","type":"collection",
+                     "title":"testorg","params":null,"headers":null,"request_variables":null,
+                     "auth":null,"body":null,"method":null,"endpoint":null,
+                     "pre_request_script":null,"test_script":null,"description":null},
+                    {"id":"hr_9","parent_id":"hc_1","next_entity_id":null,"type":"request",
+                     "title":"0.顶部封面","method":"GET","endpoint":"{{host}}/api/cover",
+                     "params":[],"headers":[],"request_variables":[],
+                     "auth":{"authActive":false,"authType":"inherit"},
+                     "body":{"body":null,"contentType":null},
+                     "pre_request_script":"","test_script":"","description":null}
+                ]}"#,
+            ))
+        });
+        let items = client.get_snapshot("acc_1", "app_1", "ws_1", "br_1", None).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].r#type, ItemType::COLLECTION);
+        assert!(items[0].params.is_empty());
+        assert!(items[0].headers.is_empty());
+        assert!(items[0].request_variables.is_empty());
+        assert_eq!(items[1].r#type, ItemType::REQUEST);
+        assert_eq!(items[1].endpoint.as_deref(), Some("{{host}}/api/cover"));
+        let auth = items[1].auth.as_ref().unwrap();
+        assert_eq!(auth.auth_type, "inherit");
+        assert!(!auth.auth_active);
+        let body = items[1].body.as_ref().unwrap();
+        assert_eq!(body.content_type, None);
     }
 
     #[test]

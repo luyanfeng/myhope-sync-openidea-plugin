@@ -14,7 +14,7 @@
 - [x] 2.1 移植 sync/model.rs：MyHopeRequest/Param/Header/Body/Auth/Variable/SnapshotItem/Workspace/Branch/OplogHead/Protection/PR/Binding/TokenInfo/OplogPushResult/SyncResult/generateEntityId（SHA-256 前 12 hex），serde snake_case 标注，验证 cargo test 编译通过
 - [x] 2.2 移植 sync/client.rs：MyHopeClient 全部方法（bindMyHope/tokenInfo/listWorkspaces/createWorkspace/listBranches/createBranch/getSnapshot/getOplogHead/pushOplog/getProtectionByBranch/listPullRequests/createPullRequest），带 X-API-Token/X-MyHope-Instance-ID、query/body、409 解析、错误解释，接入 host::fetch + net.http:setting 授权 —— 实现完成 + 注入式传输 mock 单测全过；真实服务端只读连通（tokenInfo）待 MyHope 服务端凭据确认后验证
 - [x] 2.3 移植 sync/converter.rs：toMyHopeRequest（路径变量/query/form/header/Content-Type/body 模板/form body）、toSnapshotItems（模块目录层级）、buildOps（method+url 同 parent 集合匹配、collection 按 title、拓扑排序、request/collection 字段 diff、白名单不通删）、buildServerRequestIndexByParentTitle、isRequestContentEqual、sanitizeTitle，验证对照旧插件 BuildOpsSyncVerificationTest 断言单测通过
-- [ ] 2.4 移植 sync/service.rs：SyncService.syncToMyHope（绑定校验→工作空间→分支匹配/创建→items→getOplogHead 实时水位→getSnapshot→buildOps→分批 push≤500→OCC 409 重推≤3→成功计数）、autoPublishPr、绑定被顶掉处理，验证真实服务端只读集成测试（拉快照+run buildOps 断言，不 push）通过
+- [x] 2.4 移植 sync/service.rs：SyncService.syncToMyHope（绑定校验→工作空间→分支匹配/创建→items→getOplogHead 实时水位→getSnapshot→buildOps→分批 push≤500→OCC 409 重推≤3→成功计数）、autoPublishPr、绑定被顶掉处理 —— 注入式 transport 单测全绿；真实服务端集成验证通过（本地 127.0.0.1:3462，账号 abc@163.com）：Phase A 只读（bind/tokenInfo/工作空间/分支/水位/拉 main 快照 23 items + 本地 buildOps 断言），Phase B 端到端（同步到独立新分支，首次 success=4 建 2 集合+4 请求、回读校验、二次同步幂等 success=0，main 未改动）。集成抓到并修复 4 个契约 bug：JSON body 缺 Content-Type(415)、TokenInfo.valid 缺 serde(default)、SnapshotItem 空参数组下发 null、op payload 的 Option<String> 空串兜底(422)
 
 ## 3. Java Controller 解析（最大重写）
 
