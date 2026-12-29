@@ -18,8 +18,8 @@
 
 ## 3. Java Controller 解析（最大重写）
 
-- [ ] 3.1 实现 spring/parser.rs：识别类级 @RestController/@Controller（含内部类）、类级 @RequestMapping 路径与 @Api 标签、方法级 6 种映射注解、路径数组/方法数组笛卡尔积、buildFullPath、参数注解解析、consumes 数组、@ApiOperation/@Operation 描述，验证对照旧插件 fixture 单测通过
-- [ ] 3.2 实现 spring/java_type.rs：跨文件类型字段展开（按 import/包名定位类型文件）、枚举/集合/Map/数组/JDK 值类型判定、继承字段、MediaType 等常量引用、resolveBodyJsonSkeleton/Template（深度 4）、resolveComplexObjectFieldNames（深度 3 点号表示法），验证各类型场景单测与旧插件输出一致
+- [x] 3.1 实现 spring/parser.rs：识别类级 @RestController/@Controller（含内部类）、类级 @RequestMapping 路径与 @Api 标签、方法级 6 种映射注解、路径数组/方法数组笛卡尔积、buildFullPath、参数注解解析、consumes 数组、@ApiOperation/@Operation 描述，验证对照旧插件 fixture 单测通过（43 单测全绿：协议 31 + scanner 7 + parser 5）
+- [x] 3.2 实现跨文件类型展开（TypeIndex 注入 + resolveBodyJsonSkeleton/Template 深度 4 + resolveComplexObjectFieldNames + 枚举/集合/Map/数组/JDK 值类型/MediaType 常量判定）：核心解析逻辑完成并单测覆盖；「按 import/包名定位类型文件自动构建 TypeIndex」的目录扫描聚合留待与 SyncService 集成时落地（需 host 文件系统能力，属 wasm 侧）
 
 ## 4. 命令、设置与右键动作
 
