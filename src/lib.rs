@@ -4,7 +4,9 @@
 //! 协议层（myhope/sync/spring）为纯逻辑，native 下用 cargo test 全量单测；
 //! 生产编译为 wasm32-wasip2，由 `openidea-plugin build` 产出 dist/plugin.wasm。
 
+pub mod action;
 pub mod myhope;
+pub mod settings;
 pub mod spring;
 pub mod sync;
 
