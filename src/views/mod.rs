@@ -406,7 +406,14 @@ impl MyHopeViews {
             ClientMessage::SyncSelected => self.sync_checked_endpoints(),
             ClientMessage::CheckSync => self.check_scan_statuses(),
             ClientMessage::Export => self.export_to_csv(ctx),
-            ClientMessage::Settings => self.pick_sync_target(),
+            // 打开 OpenIDEA 插件设置页（schema 生成：serverUrl/语言/日志/子目录/autoPR/PR 分支；
+            // 密钥在 IDE 凭据，同步目标走「目标」按钮）。
+            ClientMessage::Settings => {
+                host::open_settings(None)?;
+                Ok(())
+            }
+            // 选择同步目标（工作空间/分支）：原版设置页里的交互挪到这里。
+            ClientMessage::Target => self.pick_sync_target(),
             // 搜索类消息不应到达面板，忽略即可。
             ClientMessage::Search { .. }
             | ClientMessage::More
@@ -755,7 +762,8 @@ impl MyHopeViews {
             | ClientMessage::SyncSelected
             | ClientMessage::CheckSync
             | ClientMessage::Export
-            | ClientMessage::Settings => Ok(()),
+            | ClientMessage::Settings
+            | ClientMessage::Target => Ok(()),
         }
     }
 

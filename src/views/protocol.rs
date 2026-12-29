@@ -35,8 +35,10 @@ pub enum ClientMessage {
     CheckSync,
     /// 导出可见行为 CSV（由同步/服务层实现）。
     Export,
-    /// 打开插件设置。
+    /// 打开插件设置页（OpenIDEA 插件设置，`host::open_settings`）。
     Settings,
+    /// 选择同步目标（工作空间/分支）。
+    Target,
     /// 搜索视图：执行一次过滤。
     Search {
         #[serde(default)]
@@ -171,6 +173,7 @@ mod tests {
         assert_eq!(parse_client_message(r#"{"op":"check-sync"}"#), Some(ClientMessage::CheckSync));
         assert_eq!(parse_client_message(r#"{"op":"export"}"#), Some(ClientMessage::Export));
         assert_eq!(parse_client_message(r#"{"op":"settings"}"#), Some(ClientMessage::Settings));
+        assert_eq!(parse_client_message(r#"{"op":"target"}"#), Some(ClientMessage::Target));
     }
 
     #[test]
