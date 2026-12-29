@@ -213,6 +213,15 @@ pub const PANEL_JS: &str = r#"
   var projectWrap = document.getElementById("project-anchor");
   var projectPop = document.getElementById("project-pop");
   var projectBtn = document.getElementById("btn-projects");
+  // 按钮标题：0 选中=「项目:全部」，1 个=「项目:name」，多个=「项目:第一个 +」（首个为最先勾选的）
+  function updateProjectLabel() {
+    if (!projectBtn) return;
+    var keys = Object.keys(selectedProjects);
+    var tpl = keys.length === 0 ? (L.project_all || "Project: All")
+      : keys.length === 1 ? (L.project_single || "Project: {0}")
+      : (L.project_multi || "Project: {0} +");
+    projectBtn.textContent = tpl.replace("{0}", keys[0] || "");
+  }
   function rebuildProjectPop() {
     projectPop.textContent = "";
     var header = el("div", "hd");
@@ -229,6 +238,7 @@ pub const PANEL_JS: &str = r#"
       });
       projectPop.appendChild(item);
     });
+    updateProjectLabel();
   }
   projectBtn.addEventListener("click", function (e) {
     e.stopPropagation();
@@ -474,6 +484,8 @@ pub const PANEL_JS: &str = r#"
   renderHeader();
   render();
   if (filterInput) filterInput.focus();
+  // 恢复已持久化的项目选择后刷新按钮标题
+  updateProjectLabel();
   // 页面就绪：Rust 据此在后台任务里扫描（未扫描时刷新出数据帧）
   post({ op: "ready" });
 })();
