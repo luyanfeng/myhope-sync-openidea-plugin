@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "MyHope Sync",
-  "description": "MyHope Sync 插件设置（对应旧插件 AppSettings + EffectiveSettings 全局部分）",
+  "description": "MyHope Sync 插件设置（对齐旧插件分组：Server / Sync / Pull Request / Language & Logging）",
   "type": "object",
   "properties": {
     "serverUrl": {
@@ -9,7 +9,28 @@
       "title": "MyHope Server URL",
       "description": "MyHope 服务端地址，如 http://localhost:3462",
       "default": "http://localhost:3462",
-      "format": "uri"
+      "format": "uri",
+      "group": "Server"
+    },
+    "createSubDirectory": {
+      "type": "boolean",
+      "title": "Create sub-directory per module",
+      "description": "同步时是否按模块名生成子目录",
+      "default": true,
+      "group": "Sync"
+    },
+    "autoPublishPr": {
+      "type": "boolean",
+      "title": "Auto-publish Pull Request",
+      "description": "同步成功后是否自动创建 PR",
+      "default": false,
+      "group": "Pull Request"
+    },
+    "prTargetBranchId": {
+      "type": "string",
+      "title": "PR target branch",
+      "description": "PR 目标分支（为空则不自动创建 PR）",
+      "group": "Pull Request"
     },
     "language": {
       "type": "string",
@@ -17,7 +38,8 @@
       "description": "界面语言：en / zh",
       "presentation": "segmented",
       "enum": ["en", "zh"],
-      "default": "en"
+      "default": "en",
+      "group": "Language & Logging"
     },
     "logLevel": {
       "type": "string",
@@ -25,24 +47,8 @@
       "description": "调试日志级别：DEBUG / INFO / WARN / ERROR",
       "presentation": "segmented",
       "enum": ["DEBUG", "INFO", "WARN", "ERROR"],
-      "default": "INFO"
-    },
-    "createSubDirectory": {
-      "type": "boolean",
-      "title": "Create sub-directory per module",
-      "description": "同步时是否按模块名生成子目录",
-      "default": true
-    },
-    "autoPublishPr": {
-      "type": "boolean",
-      "title": "Auto-publish Pull Request",
-      "description": "同步成功后是否自动创建 PR",
-      "default": false
-    },
-    "prTargetBranchId": {
-      "type": "string",
-      "title": "PR target branch",
-      "description": "PR 目标分支（为空则不自动创建 PR）"
+      "default": "INFO",
+      "group": "Language & Logging"
     }
   }
 }

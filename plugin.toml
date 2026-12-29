@@ -30,8 +30,24 @@ label = "MyHope API Token"
 description = "The `api-tok_...` token issued by the MyHope instance owner."
 
 # ---- Settings ----
+# 页面动作按钮（对齐旧插件设置面板交互）：动作先应用当前设置，再执行命令。
 [contributes.settings]
+title = "MyHope Sync"
+
+[[contributes.settings.pages]]
+id = "general"
+title = "General"
 schema = "settings.schema.json"
+
+# 验证 API Token 并建立/恢复绑定（对齐旧插件「验证并连接」）。
+[[contributes.settings.pages.actions]]
+title = "Verify API Token & Connect"
+command = "verify-myhope"
+
+# 选择同步目标（工作空间 + 分支），对齐旧插件设置面板的同步目标区。
+[[contributes.settings.pages.actions]]
+title = "Select Sync Target"
+command = "pick-sync-target"
 
 # ---- Commands ----
 [[contributes.commands]]
@@ -68,6 +84,17 @@ category = "MyHope Sync"
 [[contributes.commands]]
 id = "rebind-myhope"
 title = "MyHope Sync: Rebind MyHope Account"
+category = "MyHope Sync"
+
+# 设置页动作按钮触发的命令（页面动作会先应用当前设置再调用）。
+[[contributes.commands]]
+id = "verify-myhope"
+title = "MyHope Sync: Verify API Token & Connect"
+category = "MyHope Sync"
+
+[[contributes.commands]]
+id = "pick-sync-target"
+title = "MyHope Sync: Select Sync Target"
 category = "MyHope Sync"
 
 # ---- Keymaps ----

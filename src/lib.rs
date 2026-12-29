@@ -75,6 +75,16 @@ impl Plugin for Main {
                     Ok(None)
                 }
             },
+            // 设置页动作按钮：验证 API Token 并建立/恢复绑定（旧插件「验证并连接」）
+            "verify-myhope" => {
+                self.views.verify_connection()?;
+                Ok(None)
+            }
+            // 设置页动作按钮：选择同步目标（工作空间 + 分支）
+            "pick-sync-target" => {
+                self.views.choose_sync_target()?;
+                Ok(None)
+            }
             _ => Err(format!("unknown command {id}").into()),
         }
     }
@@ -306,6 +316,77 @@ public class UserController {
         plugin.run_command("rebind-myhope", &host.invocation(), None).unwrap();
         assert!(!host.notifications().is_empty());
     }
+
+    /// 带 serverUrl + token + 网络能力的在线 mock。
+    fn mock_online() -> MockHost {
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "project.write",
+            "editor.read",
+            "editor.write",
+            "clipboard",
+            "net:*",
+            "secrets",
+            "storage",
+        ]);
+        host.set_setting("serverUrl", "\"https://myhope.example\"");
+        host.set_secret("api-token", "tok");
+        host
+    }
+
+    #[test]
+    fn verify_myhope_command_binds_and_persists() {
+        let host = mock_online();
+        host.on_fetch(|req| {
+            let is_bind = req.url.contains("/bind-myhope");
+            let body = if is_bind {
+                br#"{"ok":true,"access_instance_id":"acc_cmd","user_app_id":"app_cmd"}"#.to_vec()
+            } else {
+                // token-info 未绑定 → 触发 bind
+                br#"{"valid":false}"#.to_vec()
+            };
+            Ok(openidea_plugin::HttpResponse { status: 200, headers: vec![], body })
+        });
+        let mut plugin = Main::default();
+        plugin.run_command("verify-myhope", &host.invocation(), None).unwrap();
+        assert_eq!(settings::access_instance_id(), "acc_cmd");
+        assert_eq!(settings::user_app_id(), "app_cmd");
+    }
+
+    #[test]
+    fn pick_sync_target_command_chooses_workspace_and_branch() {
+        let host = mock_online();
+        host.on_fetch(|req| {
+            let url = req.url.as_str();
+            if url.contains("/bind-myhope") {
+                return Ok(openidea_plugin::HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: br#"{"ok":true,"access_instance_id":"acc_pick","user_app_id":"app_pick"}"#.to_vec(),
+                });
+            }
+            if url.contains("/auth/token-info") {
+                return Ok(openidea_plugin::HttpResponse { status: 200, headers: vec![], body: br#"{"valid":false}"#.to_vec() });
+            }
+            if url.contains("/workspaces") {
+                return Ok(openidea_plugin::HttpResponse { status: 200, headers: vec![], body: br#"[{"id":"ws_1","name":"Web Team","is_default":true},{"id":"ws_2","name":"App Team","is_default":false}]"#.to_vec() });
+            }
+            if url.contains("/branches") {
+                return Ok(openidea_plugin::HttpResponse { status: 200, headers: vec![], body: br#"{"items":[{"id":"br_1","name":"main","is_primary":true},{"id":"br_2","name":"dev","is_primary":false}]}"#.to_vec() });
+            }
+            Ok(openidea_plugin::HttpResponse { status: 404, headers: vec![], body: vec![] })
+        });
+        let mut plugin = Main::default();
+        let invocation = host.invocation();
+        // 两步选择：工作空间 ws_1 → 分支 br_1
+        host.answer_next_prompt(Some(&["ws_1"]));
+        host.answer_next_prompt(Some(&["br_1"]));
+        plugin.run_command("pick-sync-target", &invocation, None).unwrap();
+        assert_eq!(settings::project_workspace_id(), "ws_1");
+        assert_eq!(settings::project_branch_id(), "br_1");
+        assert_eq!(settings::project_branch_name(), "main");
+    }
+
 
     #[test]
     fn copy_kind_from_str_roundtrip() {

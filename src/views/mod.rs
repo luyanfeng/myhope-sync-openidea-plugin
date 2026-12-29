@@ -30,6 +30,7 @@ use openidea_plugin::{
 use serde::Serialize;
 
 use crate::settings;
+use crate::myhope::client::log_info;
 use crate::spring::parser::{ControllerGroup, SpringEndpoint};
 use crate::sync::bridge;
 use crate::sync::model::SyncStatus;
@@ -595,7 +596,7 @@ impl MyHopeViews {
 
     /// 选择同步目标（工作空间/分支）：对齐旧插件，同步前先让用户选目标。
     /// 返回是否确认了目标（用户在任意一个选择处取消 → `false`，调用方应中止同步）。
-    fn choose_sync_target(&mut self) -> Result<bool, Error> {
+    pub fn choose_sync_target(&mut self) -> Result<bool, Error> {
         let mut client = service::build_client().map_err(|e| Error::from(e))?;
         let (acc, app) =
             service::resolve_client_binding(&mut client).map_err(Error::from)?;
@@ -644,6 +645,28 @@ impl MyHopeViews {
             settings::set_project_branch_name(&b.name);
         }
         Ok(true)
+    }
+
+    /// 验证 API Token 并建立/恢复绑定（对齐旧插件设置面板的「验证并连接」按钮）。
+    ///
+    /// 构造 client → tokenInfo（已绑定则恢复绑定）→ 未绑定则 bindMyHope → 写回绑定。
+    /// 成功弹 Info 通知（含 access_instance_id / user_app_id），失败弹 Error 通知（真实原因，
+    /// 如 Token 无效 401、服务端不可达等），绝不静默吞错。页面动作按钮先应用当前设置再调用。
+    pub fn verify_connection(&self) -> Result<(), Error> {
+        let mut client = service::build_client().map_err(|e| Error::from(e))?;
+        match service::resolve_client_binding(&mut client) {
+            Ok((acc, app)) => {
+                let message = format!("连接成功：access_instance_id={acc}, user_app_id={app}");
+                log_info(&message);
+                host::notify(NotificationLevel::Info, "MyHope Sync", &message);
+                Ok(())
+            }
+            Err(e) => {
+                // 不要静默吞错：把真实连接/鉴权失败告知用户
+                host::notify(NotificationLevel::Error, "MyHope Sync", &e);
+                Ok(())
+            }
+        }
     }
 
     /// 编辑器上下文菜单的「复制」命令：由光标定位到所在方法，输出对应文本到剪贴板。
@@ -1034,6 +1057,7 @@ mod tests {
     use super::*;
     use openidea_plugin::mock::MockHost;
     use openidea_plugin::views::Viewport;
+    use openidea_plugin::HttpResponse;
 
     const USER_CONTROLLER: &str = r#"
 package com.example.api;
@@ -1194,6 +1218,54 @@ public class UserController {
         let (path, line, _col) = host.opened_locations()[0].clone();
         assert!(path.ends_with("UserController.java"), "path: {path}");
         assert_eq!(line, data::method_line(USER_CONTROLLER, &method_name));
+    }
+
+    #[test]
+    fn verify_connection_success_notifies_and_persists_binding() {
+        let host = mock_project_online();
+        // tokenInfo 未绑定 → 走 bindMyHope；返回绑定结果。
+        host.on_fetch(|req| {
+            let is_bind = req.url.contains("/bind-myhope");
+            let body = if is_bind {
+                br#"{"ok":true,"access_instance_id":"acc_verified","user_app_id":"app_verified"}"#.to_vec()
+            } else {
+                // token-info：未绑定（服务端返回空绑定 → 触发 bind）
+                br#"{"valid":false}"#.to_vec()
+            };
+            Ok(HttpResponse { status: 200, headers: vec![], body })
+        });
+        let views = MyHopeViews::default();
+        views.verify_connection().unwrap();
+        // 成功 → Info 通知含绑定 id；绑定写回
+        assert!(
+            host.notifications().iter().any(|n| {
+                n.level == NotificationLevel::Info && n.body.contains("acc_verified")
+            }),
+            "应有 Info 成功通知，notifications: {:?}",
+            host.notifications()
+        );
+        assert_eq!(settings::access_instance_id(), "acc_verified");
+        assert_eq!(settings::user_app_id(), "app_verified");
+    }
+
+    #[test]
+    fn verify_connection_failure_notifies_error_with_reason() {
+        let host = mock_project_online();
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 401,
+                headers: vec![],
+                body: br#"{"error":"unauthorized","description":"bad token"}"#.to_vec(),
+            })
+        });
+        let views = MyHopeViews::default();
+        views.verify_connection().unwrap();
+        // 失败 → Error 通知带真实原因，不静默
+        assert!(
+            host.notifications().iter().any(|n| n.level == NotificationLevel::Error),
+            "notifications: {:?}",
+            host.notifications()
+        );
     }
 
     #[test]
