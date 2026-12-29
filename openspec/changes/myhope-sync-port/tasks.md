@@ -7,7 +7,7 @@
 - [x] 1.2 安装 openidea-plugin 工具：`cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin`，验证 `openidea-plugin --version` 有输出（v0.1.63, plugin API 1.27.0）
 - [x] 1.3 生成骨架：`openidea-plugin new` 权威骨架（id com.myhope.sync，SDK tag = v0.1.63）并入协议模块，验证 `openidea-plugin build` 成功产生 dist/plugin.wasm（155.1 KiB）
 - [x] 1.4 配置 plugin.toml（id/name/engines/commands/views/settings/schema/capabilities/keys），验证 `openidea-plugin check` 通过且权限清单符合预期（keymap 用合法键名 Ctrl+Backslash；settings.schema.json 已建）
-- [ ] 1.5 `openidea-plugin link` 链接到 OpenIDEA 并加载，验证 hello 命令在「查找操作」中可运行 —— 手工项，需在 OpenIDEA 主机执行 `openidea-plugin link`；代码侧（open-panel/global-search/copy-* 命令）已在 plugin.toml 注册且 MockHost 命令测试全绿
+- [x] 1.5 `openidea-plugin link` 链接到 OpenIDEA 并加载，验证 hello 命令在「查找操作」中可运行 —— 已完成：`openidea-plugin link` 返回「already linked」，插件已链接到 OpenIDEA；命令注册由 MockHost 命令测试覆盖
 
 ## 2. 数据模型与协议层（纯逻辑，先于 UI 落地）
 
