@@ -38,7 +38,7 @@ impl Plugin for Main {
         Ok(())
     }
 
-    fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+    fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
             "open-panel" => {
                 host::reveal_view(PANEL_VIEW)?;
@@ -48,6 +48,14 @@ impl Plugin for Main {
                 host::reveal_view(SEARCH_VIEW)?;
                 Ok(None)
             }
+            // Search Everywhere 端点命中项缺少源码位置时的回落：按 key 打开源码。
+            "open-endpoint" => match arg {
+                Some(key) => {
+                    self.views.open_source(key)?;
+                    Ok(None)
+                }
+                None => Err(Error::from("open-endpoint 命令需要端点 key 参数")),
+            },
             "copy-full-url" => {
                 self.views.copy_at_editor(ctx, CopyKind::Url)?;
                 Ok(None)
@@ -106,7 +114,20 @@ impl Views for Main {
     }
 }
 
-register_plugin!(Main, views);
+/// Search Everywhere（双 Shift 弹窗）端点页：委托视图层的扫描与过滤。
+impl openidea_plugin::search::SearchProvider for Main {
+    fn search(
+        &mut self,
+        _category: &str,
+        query: &str,
+        limit: u32,
+        ctx: &Invocation,
+    ) -> Result<openidea_plugin::search::SearchPage, Error> {
+        self.views.search_everywhere(query, limit, ctx)
+    }
+}
+
+register_plugin!(Main, views, search);
 
 #[cfg(test)]
 mod tests {

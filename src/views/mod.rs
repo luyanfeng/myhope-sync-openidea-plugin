@@ -23,8 +23,9 @@ pub mod store;
 use std::collections::{BTreeMap, BTreeSet};
 
 use openidea_plugin::{
-    Appearance, Error, FileDialog, FileFilter, Invocation, NotificationLevel, PickItem,
-    host,
+    Appearance, Error, FileDialog, FileFilter, Invocation, Location, NotificationLevel, PickItem,
+    Position, Range, host,
+    search::{SearchItem, SearchPage, SearchTarget},
     views::{Body, View, ViewEvent, Viewport, Views},
 };
 use serde::Serialize;
@@ -189,7 +190,7 @@ impl MyHopeViews {
             self.panel_status = labels.status_ready.to_string();
             return;
         };
-        let modules = scan.modules().join(", ");
+        let modules = data::status_modules_summary(&scan.modules(), 3);
         self.panel_status = i18n::Labels::format(
             labels.status_scan_result,
             &[&scan.endpoint_count().to_string(), &scan.groups.len().to_string(), &modules],
@@ -307,8 +308,8 @@ impl MyHopeViews {
         scan.location(&group.controller_qualified_name, &endpoint.method_name).cloned()
     }
 
-    /// 打开源码位置（0 基行号；列 0）。
-    fn open_source(&self, key: &str) -> Result<(), Error> {
+    /// 打开源码位置（0 基行号；列 0）。供面板双击激活、Search Everywhere 命中项跳转。
+    pub fn open_source(&self, key: &str) -> Result<(), Error> {
         let location = self.endpoint_location(key);
         let Some(location) = location else {
             let labels = self.labels();
@@ -778,6 +779,79 @@ impl MyHopeViews {
         host::post_view_message(SEARCH_VIEW, &json)?;
         Ok(())
     }
+
+    /// Search Everywhere（双 Shift 弹窗）「接口」页：复用扫描结果做查询过滤。
+    ///
+    /// 空查询返回初始建议（前 `limit` 个端点）；非空查询走与工具窗口搜索一致的过滤语义。
+    /// 命中项以 `Location` 直接跳源码；端点缺少源码位置时退回 `open-endpoint` 命令打开。
+    /// 搜索要读整个工程的扫描结果：仍在 60s 任务预算内执行（同面板扫描策略）。
+    pub fn search_everywhere(
+        &mut self,
+        query: &str,
+        limit: u32,
+        ctx: &Invocation,
+    ) -> Result<SearchPage, Error> {
+        let _ = self.ensure_scan(ctx)?;
+        let Some(scan) = self.scan.as_ref() else {
+            return Ok(SearchPage::default());
+        };
+        let raw = query.trim();
+        let options = SearchOptions {
+            case_sensitive: false,
+            word_match: false,
+            ignore_order: false,
+            module_name: None,
+        };
+        let mut candidates: Vec<(&ControllerGroup, &SpringEndpoint)> = Vec::new();
+        for group in &scan.groups {
+            for endpoint in &group.endpoints {
+                if !raw.is_empty()
+                    && !search::match_query(&search::build_search_text(group, endpoint), raw, &options)
+                {
+                    continue;
+                }
+                candidates.push((group, endpoint));
+            }
+        }
+        let total = candidates.len();
+        let shown = (limit as usize).min(total);
+        let items: Vec<SearchItem> = candidates[..shown]
+            .iter()
+            .map(|&(group, endpoint)| {
+                let key = endpoint_key(group, endpoint);
+                let title = format!("{} {}", endpoint.http_method.as_str(), endpoint.full_path);
+                let controller = search::abbreviate_controller_name(&group.controller_qualified_name);
+                let mut description = format!("{controller} · {}", endpoint.method_name);
+                if let Some(api_tag) = &group.api_tag {
+                    description.push_str(&format!(" · {api_tag}"));
+                }
+                if !group.module_name.is_empty() {
+                    description.push_str(&format!(" · {}", group.module_name));
+                }
+                // 命中项优先用源码位置直接跳转（0 基行号）；缺失时退回命令打开。
+                let target = scan
+                    .location(&group.controller_qualified_name, &endpoint.method_name)
+                    .map(|loc| {
+                        let line = Position::new(loc.line, 0);
+                        SearchTarget::Location(Location {
+                            path: loc.path.clone(),
+                            range: Range { start: line, end: line },
+                        })
+                    })
+                    .unwrap_or_else(|| SearchTarget::Command {
+                        id: "open-endpoint".to_string(),
+                        arg: Some(key.clone()),
+                    });
+                SearchItem {
+                    id: key,
+                    title,
+                    description: Some(description),
+                    target,
+                }
+            })
+            .collect();
+        Ok(SearchPage { items, has_more: shown < total })
+    }
 }
 
 /// 列标题（boot columns 的展示名）。
@@ -971,6 +1045,38 @@ public class UserController {
         );
         host.add_file("web/pom.xml", "<project/>");
         host
+    }
+
+    #[test]
+    fn search_everywhere_finds_endpoints_with_location_target() {
+        let host = mock_project();
+        let mut views = MyHopeViews::default();
+        let page = views.search_everywhere("list", 10, &host.invocation()).unwrap();
+        assert!(!page.items.is_empty(), "query 'list' should match the list endpoint");
+        let item = &page.items[0];
+        assert!(item.title.contains("GET"), "title: {}", item.title);
+        assert!(item.title.contains("/api/users/list"), "title: {}", item.title);
+        match &item.target {
+            SearchTarget::Location(loc) => {
+                assert!(loc.path.ends_with("UserController.java"), "path: {}", loc.path);
+                // 0 基行号应为 list 方法的声明行
+                assert_eq!(loc.range.start.line, data::method_line(USER_CONTROLLER, "list"));
+            }
+            other => panic!("expected Location target, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn search_everywhere_empty_query_returns_initial_suggestions() {
+        let host = mock_project();
+        let mut views = MyHopeViews::default();
+        let page = views.search_everywhere("", 4, &host.invocation()).unwrap();
+        assert_eq!(page.items.len(), 2, "fixture has two endpoints");
+        assert!(!page.has_more);
+        // 空查询同样带源码位置，可直接回车跳转
+        for item in &page.items {
+            assert!(matches!(item.target, SearchTarget::Location(_)), "item: {}", item.title);
+        }
     }
 
     /// 直接索引的 JSON 应答。

@@ -68,6 +68,17 @@ impl ScanResult {
     }
 }
 
+/// 状态栏里模块列表的展示摘要：超过 `max` 个时只保留前 `max` 个并以 `...` 结尾，
+/// 避免大工程把十几个工程名全塞进状态栏（例如「上次扫描: … (a, b, c, d, ...)」）。
+pub fn status_modules_summary(modules: &[String], max: usize) -> String {
+    if modules.len() <= max {
+        return modules.join(", ");
+    }
+    let mut out = modules[..max].join(", ");
+    out.push_str(", ...");
+    out
+}
+
 /// 源码位置表的键。
 pub fn location_key(controller_qualified_name: &str, method_name: &str) -> String {
     format!("{controller_qualified_name}#{method_name}")
@@ -369,6 +380,21 @@ public class UserController {
     public String create(@RequestBody CreateUserRequest req) { return null; }
 }
 "#;
+
+    #[test]
+    fn status_modules_summary_keeps_short_list_intact() {
+        let short: Vec<String> = vec!["a".into(), "b".into()];
+        assert_eq!(status_modules_summary(&short, 3), "a, b");
+        // 不超过阈值时原样返回，不追加省略号
+        let three: Vec<String> = vec!["x".into(), "y".into(), "z".into()];
+        assert_eq!(status_modules_summary(&three, 3), "x, y, z");
+    }
+
+    #[test]
+    fn status_modules_summary_ellipsizes_long_lists() {
+        let long: Vec<String> = (0..6).map(|i| format!("m{i}")).collect();
+        assert_eq!(status_modules_summary(&long, 3), "m0, m1, m2, ...");
+    }
 
     #[test]
     fn locate_method_declaration_line() {

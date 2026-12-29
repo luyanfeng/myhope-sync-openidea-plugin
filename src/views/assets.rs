@@ -221,7 +221,9 @@ pub const PANEL_JS: &str = r#"
     projectPop.appendChild(header);
     allProjects.forEach(function (p) {
       var item = el("div", "pm" + (selectedProjects[p] ? " checked" : ""), p);
-      item.addEventListener("click", function () {
+      item.addEventListener("click", function (e) {
+        // 多选：阻止冒泡到 document 的关闭回调，保持下拉打开；点下拉外部（失去焦点）才关闭
+        e.stopPropagation();
         if (selectedProjects[p]) delete selectedProjects[p]; else selectedProjects[p] = true;
         rebuildProjectPop(); render(); persistState();
       });
