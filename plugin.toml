@@ -67,8 +67,8 @@ category = "MyHope Sync"
 # ---- Keymaps ----
 [[contributes.keymaps]]
 command = "global-search"
-key = "Ctrl+\\"
-mac = "Ctrl+\\"
+key = "Ctrl+Backslash"
+mac = "Ctrl+Backslash"
 
 # ---- Editor context menu ----
 [[contributes.menus]]
