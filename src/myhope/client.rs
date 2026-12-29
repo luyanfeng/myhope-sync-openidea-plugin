@@ -69,6 +69,9 @@ fn urlencode(s: &str) -> String {
 
 /// 客户端日志：wasm（生产）走 SDK `host::log`；native（cargo test）为 no-op，
 /// 避免依赖 mock host 安装。
+/// 日志：wasm（生产）→ host::log；native（cargo test）→ no-op。
+/// native 下参数不使用，加 allow 避免无条件警告。
+#[allow(unused_variables)]
 pub fn log_info(message: &str) {
     #[cfg(target_arch = "wasm32")]
     openidea_plugin::host::log(openidea_plugin::LogLevel::Info, message);

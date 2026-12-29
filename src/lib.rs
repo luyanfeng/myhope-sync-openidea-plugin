@@ -5,4 +5,5 @@
 //! 并入本文件。协议/模型模块保持不变。
 
 pub mod myhope;
+pub mod spring;
 pub mod sync;
