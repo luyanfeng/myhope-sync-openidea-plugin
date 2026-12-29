@@ -71,10 +71,17 @@ fn urlencode(s: &str) -> String {
 /// 避免依赖 mock host 安装。
 /// 日志：wasm（生产）→ host::log；native（cargo test）→ no-op。
 /// native 下参数不使用，加 allow 避免无条件警告。
+/// 按设置页 `logLevel` 过滤：仅当设置为 DEBUG/INFO（默认）时输出 INFO 级日志，
+/// WARN/ERROR 设置下抑制，避免把同步细节刷进 IN 日志。
 #[allow(unused_variables)]
 pub fn log_info(message: &str) {
     #[cfg(target_arch = "wasm32")]
-    openidea_plugin::host::log(openidea_plugin::LogLevel::Info, message);
+    {
+        let level = crate::settings::log_level();
+        if level == "DEBUG" || level == "INFO" {
+            openidea_plugin::host::log(openidea_plugin::LogLevel::Info, message);
+        }
+    }
 }
 
 /// MyHope API 调用异常（对应旧 `MyHopeException`）。
