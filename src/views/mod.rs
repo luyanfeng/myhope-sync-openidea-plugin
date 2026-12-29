@@ -23,7 +23,7 @@ pub mod store;
 use std::collections::{BTreeMap, BTreeSet};
 
 use openidea_plugin::{
-    Appearance, Error, FileDialog, FileFilter, Invocation, NotificationLevel, PickItem,
+    Appearance, Error, FileDialog, FileFilter, Invocation, NotificationLevel, PickItem, PickPage,
     host,
     views::{Body, View, ViewEvent, Viewport, Views},
 };
@@ -43,6 +43,10 @@ use crate::views::search::{SearchHit, SearchOptions, SEARCH_PAGE_SIZE, search_sc
 pub const PANEL_VIEW: &str = "myhope-panel";
 /// 全局搜索的 view id。
 pub const SEARCH_VIEW: &str = "myhope-search";
+
+/// 浮动端点搜索（`pick_search`）的分页大小与初始建议数量。
+const PICK_SEARCH_PAGE: usize = 50;
+const PICK_SEARCH_INITIAL: usize = 50;
 
 /// 工具窗口初始状态文案与其状态。
 #[derive(Debug)]
@@ -786,6 +790,80 @@ impl MyHopeViews {
         host::post_view_message(SEARCH_VIEW, &json)?;
         Ok(())
     }
+
+    /// 浮动端点搜索（OpenIDEA 原生 `pick_search` 浮层弹窗）。
+    ///
+    /// Ctrl+\ 触发的「接口搜索」：在编辑器上方弹出原生可搜索选择器，输入即过滤、
+    /// Enter 选中直接跳源码、Esc 关闭。OpenIDEA 没有自定义 HTML 浮动视图能力，浮动
+    /// 弹窗只能用宿主原生 pick_search；label+description 两行呈现端点信息。
+    /// 搜索读整个工程的扫描结果：仍在 60s 任务预算内执行（同面板扫描策略）。
+    pub fn pick_endpoint_search(&mut self, ctx: &Invocation) -> Result<(), Error> {
+        let _ = self.ensure_scan(ctx)?;
+        let Some(scan) = self.scan.as_ref() else {
+            let labels = self.labels();
+            host::notify(NotificationLevel::Warning, "MyHope Sync", labels.no_project);
+            return Ok(());
+        };
+        let options = SearchOptions::default();
+        let build_item = |group: &ControllerGroup, endpoint: &SpringEndpoint| PickItem {
+            key: endpoint_key(group, endpoint),
+            label: format!("{} {}", endpoint.http_method.as_str(), endpoint.full_path),
+            description: Some(format!(
+                "{} · {}",
+                search::abbreviate_controller_name(&group.controller_qualified_name),
+                endpoint.method_name
+            )),
+        };
+        let initial: Vec<PickItem> = scan
+            .groups
+            .iter()
+            .flat_map(|g| g.endpoints.iter().map(move |e| build_item(g, e)))
+            .take(PICK_SEARCH_INITIAL)
+            .collect();
+
+        let chosen = host::pick_search(
+            self.labels().search_title,
+            &initial,
+            false,
+            |query: &str, cursor: Option<&str>| {
+                let raw = query.trim();
+                let start: usize = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+                let mut seen = 0usize;
+                let mut items = Vec::new();
+                let mut next: Option<String> = None;
+                'pages: for group in &scan.groups {
+                    for endpoint in &group.endpoints {
+                        if !raw.is_empty()
+                            && !search::match_query(
+                                &search::build_search_text(group, endpoint),
+                                raw,
+                                &options,
+                            )
+                        {
+                            continue;
+                        }
+                        if seen < start {
+                            seen += 1;
+                            continue;
+                        }
+                        if items.len() >= PICK_SEARCH_PAGE {
+                            next = Some(seen.to_string());
+                            break 'pages;
+                        }
+                        items.push(build_item(group, endpoint));
+                        seen += 1;
+                    }
+                }
+                Ok(PickPage { items, next })
+            },
+        )?;
+        if let Some(keys) = chosen {
+            if let Some(key) = keys.into_iter().next() {
+                self.open_source(&key)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// 列标题（boot columns 的展示名）。
@@ -1098,6 +1176,27 @@ public class UserController {
         assert!(!host.opened_locations().is_empty());
         let (path, _line, _col) = host.opened_locations()[0].clone();
         assert!(path.ends_with("UserController.java"));
+    }
+
+    #[test]
+    fn pick_endpoint_search_opens_chosen_source() {
+        let host = mock_project();
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
+        let (key, method_name) = {
+            let scan = views.scan.as_ref().unwrap();
+            let group = &scan.groups[0];
+            (endpoint_key(group, &group.endpoints[0]), group.endpoints[0].method_name.clone())
+        };
+        // mock pick_search：先 queue 一次查询（初始加载），再让选择器返回该端点 key
+        host.queue_pick_query("", None);
+        host.answer_next_prompt(Some(&[&key]));
+        views.pick_endpoint_search(&invocation).unwrap();
+        assert_eq!(host.opened_locations().len(), 1, "应选中后跳转源码");
+        let (path, line, _col) = host.opened_locations()[0].clone();
+        assert!(path.ends_with("UserController.java"), "path: {path}");
+        assert_eq!(line, data::method_line(USER_CONTROLLER, &method_name));
     }
 
     #[test]

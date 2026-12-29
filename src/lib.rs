@@ -45,7 +45,8 @@ impl Plugin for Main {
                 Ok(None)
             }
             "global-search" => {
-                host::reveal_view(SEARCH_VIEW)?;
+                // 浮动端点搜索：Ctrl+\ 弹出原生浮层弹窗（pick_search），输入即过滤、回车跳源码。
+                self.views.pick_endpoint_search(ctx)?;
                 Ok(None)
             }
             "copy-full-url" => {
@@ -156,8 +157,9 @@ public class UserController {
         let mut plugin = Main::default();
         plugin.run_command("open-panel", &host.invocation(), None).unwrap();
         assert!(host.revealed_views().contains(&PANEL_VIEW.to_string()));
+        // global-search 现在是浮动端点搜索（pick_search），不再揭示工具窗口搜索视图。
         plugin.run_command("global-search", &host.invocation(), None).unwrap();
-        assert!(host.revealed_views().contains(&SEARCH_VIEW.to_string()));
+        assert!(!host.revealed_views().contains(&SEARCH_VIEW.to_string()));
     }
 
     #[test]
