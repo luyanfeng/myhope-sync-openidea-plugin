@@ -320,7 +320,7 @@ impl MyHopeViews {
         Ok(())
     }
 
-    /// 复制文本到剪贴板并回推提示到面板。
+    /// 复制文本到剪贴板。成功静默（对齐旧 IntelliJ 插件：复制不弹通知/提示），失败弹错误通知。
     fn copy_text(&self, text: &str) -> Result<(), Error> {
         host::copy_to_clipboard(text).map_err(|e| {
             let labels = self.labels();
@@ -331,9 +331,6 @@ impl MyHopeViews {
             );
             e
         })?;
-        let labels = self.labels();
-        let msg = serde_json::json!({ "op": "toast", "text": labels.copied });
-        let _ = host::post_view_message(PANEL_VIEW, &msg.to_string());
         Ok(())
     }
 
@@ -671,8 +668,8 @@ impl MyHopeViews {
             )));
         };
         let text = panel::build_copy_text(kind, endpoint, self.port).map_err(Error::from)?;
+        // 复制成功静默（对齐旧插件：不弹通知），失败由调用链抛错。
         host::copy_to_clipboard(&text)?;
-        host::notify(NotificationLevel::Info, "MyHope Sync", &text);
         Ok(())
     }
 

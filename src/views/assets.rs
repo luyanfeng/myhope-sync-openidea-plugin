@@ -151,6 +151,7 @@ pub const PANEL_JS: &str = r#"
   if (DATA.sort && DATA.sort.column) { sortCol = DATA.sort.column; sortDesc = !!DATA.sort.descending; }
   var checked = {}; (DATA.checked || []).forEach(function (k) { checked[k] = true; });
   var selectedKey = DATA.selectedKey || null; var selectedCell = null;
+  var selectedRowEl = null;
 
   function post(msg) { try { window.openidea.postMessage(JSON.stringify(msg)); } catch (e) { /* preview */ } }
   function el(tag, cls, text) {
@@ -402,9 +403,10 @@ pub const PANEL_JS: &str = r#"
         if (hidden[c.id]) return;
         var td = cell(c);
         td.addEventListener("click", function () {
-          list.forEach(function (x) { var rowEl = tbody.querySelector('tr[data-key="' + CSS.escape(x.key) + '"]'); if (rowEl) rowEl.classList.remove("selected"); });
-          var rowEl = tbody.querySelector('tr[data-key="' + CSS.escape(r.key) + '"]');
-          if (rowEl) rowEl.classList.add("selected");
+          // O(1) 切换选中行：只操作上一次选中的行与本次点击行，避免对几千行逐个 querySelector。
+          if (selectedRowEl) selectedRowEl.classList.remove("selected");
+          selectedRowEl = tr;
+          tr.classList.add("selected");
           selectedKey = r.key; selectedCell = { key: r.key, col: c.id, text: td.dataset.copy || td.textContent };
         });
         td.addEventListener("dblclick", function () { post({ op: "activate", key: r.key }); });
@@ -648,6 +650,9 @@ pub const SEARCH_JS: &str = r#"
       } catch (e) {}
     });
   }
+
+  // 打开即聚焦输入框（对齐旧插件弹窗 setRequestFocus(true)，可直接键入搜索）
+  if (qEl) qEl.focus();
 
   showPlaceholder(L.search_type_to_search || "Type to search…");
   setStatus((L.search_history_hint || "Alt+A history") + " · " + (L.search_navigate_hint || "Enter opens"));
