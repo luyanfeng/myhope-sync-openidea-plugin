@@ -13,7 +13,7 @@ use openidea_plugin::Error;
 use openidea_plugin::host::Project;
 
 use crate::spring::parser::{
-    ControllerGroup, TypeFieldInfo, TypeIndex, parse_classes_in_file,
+    ControllerGroup, SpringEndpoint, TypeFieldInfo, TypeIndex, parse_classes_in_file,
 };
 use crate::spring::scanner::{ClassDecl, ParsedJavaFile, scan_source};
 
@@ -239,6 +239,46 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
+/// 由编辑器路径 + 光标行（0 基）定位当前所在方法的端点。
+///
+/// 在扫描结果里找「同文件、方法声明行 ≤ 光标行、且是该文件中最靠后的」那个方法，
+/// 返回其所在分组与端点。用于 copy-* 命令：光标在方法体内的任一行都应命中该方法。
+pub fn endpoint_at_cursor<'a>(
+    scan: &'a ScanResult,
+    editor_path: &str,
+    cursor_line: u32,
+) -> Option<(&'a ControllerGroup, &'a SpringEndpoint)> {
+    let mut best: Option<(&'a str, &'a str, u32)> = None; // (qn, method, decl_line)
+    for (key, location) in &scan.locations {
+        if location.path != editor_path || location.line > cursor_line {
+            continue;
+        }
+        let Some((controller, method)) = key.split_once('#') else {
+            continue;
+        };
+        let better = best
+            .map(|(_, _, line)| location.line > line)
+            .unwrap_or(true);
+        if better {
+            best = Some((controller, method, location.line));
+        }
+    }
+    let (controller_qualified_name, method_name, _) = best?;
+    for group in &scan.groups {
+        if group.controller_qualified_name != controller_qualified_name {
+            continue;
+        }
+        if let Some(endpoint) = group
+            .endpoints
+            .iter()
+            .find(|e| e.method_name == method_name)
+        {
+            return Some((group, endpoint));
+        }
+    }
+    None
+}
+
 // ========================================================================
 //  host 装配
 // ========================================================================
@@ -339,6 +379,35 @@ public class UserController {
         let source = "class A {\n  // foo(1)\n  void foo() {}\n}\n";
         assert_eq!(method_line(source, "foo"), 2);
         assert_eq!(method_line(source, "missing"), 0);
+    }
+
+    #[test]
+    fn endpoint_at_cursor_finds_nearest_method_in_file() {
+        let sources = vec![ScannedSource {
+            path: "/p/web/src/main/java/com/example/api/UserController.java".into(),
+            text: USER_CONTROLLER.into(),
+        }];
+        let dirs = vec!["/p/web".to_string()];
+        let scan = assemble(&sources, &dirs, "p");
+        let path = "/p/web/src/main/java/com/example/api/UserController.java";
+
+        // 光标在 list 方法体内（其声明行之后、create 声明行之前/等于）→ list
+        let (group, endpoint) =
+            endpoint_at_cursor(&scan, path, method_line(USER_CONTROLLER, "list") + 1)
+                .expect("list endpoint");
+        assert_eq!(endpoint.method_name, "list");
+        assert_eq!(group.controller_qualified_name, "com.example.api.UserController");
+
+        // 光标正好在 create 声明行 → create
+        let (_, endpoint) = endpoint_at_cursor(&scan, path, method_line(USER_CONTROLLER, "create"))
+            .expect("create endpoint");
+        assert_eq!(endpoint.method_name, "create");
+
+        // 光标在类声明之前（list 声明行之前）→ None
+        assert!(endpoint_at_cursor(&scan, path, 0).is_none());
+
+        // 别的文件 → None
+        assert!(endpoint_at_cursor(&scan, "/other/A.java", 3).is_none());
     }
 
     #[test]

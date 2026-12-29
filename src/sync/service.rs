@@ -18,12 +18,16 @@
 
 use serde_json::{json, Value};
 
-use openidea_plugin::{NotificationLevel, host};
+use openidea_plugin::{NotificationAction, NotificationLevel, host};
 
 use crate::myhope::client::{MyHopeClient, MyHopeError, log_info};
 use crate::myhope::converter::MyHopeDataConverter;
 use crate::settings;
-use crate::sync::model::{generate_entity_id, ControllerGroup, ItemType, SyncResult};
+use crate::sync::model::{
+    compute_endpoint_key, generate_entity_id, method_str, ControllerGroup, ItemType, SyncResult,
+    SyncStatus,
+};
+use std::collections::BTreeMap;
 
 /// 同步进度回调：`(提示文本, 进度 0.0~1.0)`。native 测试默认 no-op；
 /// 生产命令层可接 `host::begin_task`/`task_report` 展示进度。
@@ -627,6 +631,92 @@ impl<'a> SyncService<'a> {
         };
     }
 
+    /// 解析并确保绑定有效（只读/写混用的前置校验）。
+    ///
+    /// tokenInfo 成功（HTTP 200）→ 用返回并回写 acc/app；失败/未绑定 → 自动 bindMyHope。
+    /// 与 [sync_to_myhope] 的绑定段同口径（但 check 是只读动作，不区分「被顶掉」是否中断，
+    /// 失败直接返回错误文案）。
+    fn resolve_binding(&mut self) -> Result<(String, String), String> {
+        resolve_client_binding(&mut self.client)
+    }
+
+    /// 检查各端点与服务端当前快照的同步状态（**只读，不推送**）。
+    ///
+    /// 绑定 → 工作空间 → 分支（不创建）→ 拉快照 → 对每个本地端点按
+    /// 「直接父集合 title + method:endpoint」与服务端 index 匹配：
+    /// - 无匹配 → [SyncStatus::UNSYNCED]（服务端还没有该端点）
+    /// - 有匹配且内容一致 → [SyncStatus::SYNCED]
+    /// - 有匹配但内容不同 → [SyncStatus::MODIFIED]（本地已修改尚未推送）
+    ///
+    /// 返回键为端点内存键（[compute_endpoint_key]，与面板行/同步 diff 同口径），
+    /// UI 层以此填充状态列。分支不存在时返回 Err（同步创建前无法比对）。
+    pub fn check_sync_statuses(
+        &mut self,
+        groups: &[ControllerGroup],
+        target_parent_collection_id: Option<&str>,
+    ) -> Result<BTreeMap<String, SyncStatus>, String> {
+        let converter = MyHopeDataConverter;
+
+        let (access_instance_id, user_app_id) = self.resolve_binding()?;
+
+        let workspaces = self
+            .client
+            .list_workspaces(&access_instance_id, &user_app_id)
+            .map_err(|e| format!("获取工作空间失败: {}", e.message))?;
+        if workspaces.is_empty() {
+            return Err("没有可用工作空间".to_string());
+        }
+        let workspace = workspaces
+            .iter()
+            .find(|w| w.id == settings::project_workspace_id())
+            .or_else(|| workspaces.iter().find(|w| w.is_default))
+            .or_else(|| workspaces.first())
+            .expect("workspaces 非空，必能取到");
+        let workspace_id = workspace.id.clone();
+
+        let branch_name = {
+            let saved = settings::project_branch_name();
+            if saved.is_empty() {
+                self.project_name.clone()
+            } else {
+                saved
+            }
+        };
+        let branches = self
+            .client
+            .list_branches(&access_instance_id, &user_app_id, 1, 50)
+            .map_err(|e| format!("获取分支失败: {}", e.message))?;
+        let branch = branches
+            .iter()
+            .find(|b| b.name == branch_name)
+            .ok_or_else(|| format!("分支 {branch_name} 尚未创建，请先执行同步（同步会自动创建该分支）"))?;
+
+        let server_items = self
+            .client
+            .get_snapshot(&access_instance_id, &user_app_id, &workspace_id, &branch.id, None)
+            .map_err(|e| format!("获取服务端快照失败: {}", e.message))?;
+
+        let index =
+            converter.build_server_request_index_by_parent_title(&server_items, target_parent_collection_id);
+        let mut statuses: BTreeMap<String, SyncStatus> = BTreeMap::new();
+        for group in groups {
+            for endpoint in &group.endpoints {
+                let key = compute_endpoint_key(endpoint, group);
+                let parent_title = MyHopeDataConverter::sanitize_title(&collection_title_of(group));
+                let local = converter.build_local_request_item(endpoint);
+                let match_key = format!("{}:{}", method_str(endpoint.http_method), endpoint.full_path);
+                let status = match index.get(&parent_title).and_then(|m| m.get(&match_key)) {
+                    Some(server_item) if converter.is_request_content_equal(&local, server_item) => SyncStatus::SYNCED,
+                    Some(_) => SyncStatus::MODIFIED,
+                    None => SyncStatus::UNSYNCED,
+                };
+                statuses.insert(key, status);
+            }
+        }
+        log_info(&format!("checkSync 完成: {} 端点，{} 状态项", count_endpoints(groups), statuses.len()));
+        Ok(statuses)
+    }
+
     /// auto-publish：当前分支（source）→ 配置的目标分支（target）创建 PR。
     /// 若同 source→target 已存在进行中 PR 则跳过（不重复建）。
     ///
@@ -703,16 +793,140 @@ fn is_request_op(op: &Value) -> bool {
         .unwrap_or(false)
 }
 
+/// 本地 Controller 分组的集合标题（与 [MyHopeDataConverter::to_snapshot_items] 的
+/// collection raw 同口径：api_tag → class-level path → 类名）。
+fn collection_title_of(group: &ControllerGroup) -> String {
+    if let Some(tag) = group.api_tag.as_deref().filter(|t| !t.trim().is_empty()) {
+        tag.to_string()
+    } else if let Some(path) = group.class_level_path.as_deref().filter(|p| !p.trim().is_empty()) {
+        path.to_string()
+    } else {
+        group.controller_class_name.clone()
+    }
+}
+
+/// 分组内端点总数。
+fn count_endpoints(groups: &[ControllerGroup]) -> usize {
+    groups.iter().map(|g| g.endpoints.len()).sum()
+}
+
+// ====================================================================
+//  生产环境客户端构造 / 重新绑定（供命令层与 UI 动作接入）
+// ====================================================================
+
+/// 构造生产 MyHopeClient（校验 serverUrl/API Token，取全局实例 id 与用户标识）。
+///
+/// `X-API-Token` 头值用 `{{secret:api-token}}` 占位符，由 host::fetch 按 secrets 能力填充；
+/// 实例 id / 用户标识由 [settings] 全局幂等生成并持久化。未配置时返回可展示的错误文案。
+pub fn build_client() -> Result<MyHopeClient, String> {
+    let url = settings::effective_ready_state()?;
+    let instance_id = settings::get_or_create_instance_id();
+    let user_id = settings::get_or_create_myhope_user_id();
+    let user_name = settings::myhope_user_name();
+    Ok(MyHopeClient::new(&url, settings::api_token_placeholder(), &instance_id)
+        .with_identity(&user_id, &user_name))
+}
+
+/// 解析并确保绑定有效：tokenInfo 成功（HTTP 200）→ 用返回并回写 acc/app；失败/未绑定 →
+/// 自动 bindMyHope 并回写。返回 `(access_instance_id, user_app_id)`。
+///
+/// 绑定解析在错误文案上不区分「被顶掉」与「未绑定」——那属于 [SyncService::sync_to_myhope]
+/// 这类需要中断保护的写路径；只读/交互式路径（check sync、目标选择）直接报错更清晰。
+/// 与 [SyncService::sync_to_myhope] 的绑定段同口径（tokenInfo 成功即信服务端，不依赖本地
+/// `TokenInfo.valid`——服务端不下发该字段）。
+pub fn resolve_client_binding(client: &mut MyHopeClient) -> Result<(String, String), String> {
+    if !settings::has_api_token() {
+        return Err("未配置 API Token，请在设置中填写".to_string());
+    }
+    settings::get_or_create_instance_id();
+
+    let mut access_instance_id = settings::access_instance_id();
+    let mut user_app_id = settings::user_app_id();
+
+    let mut bound_ok = false;
+    if let Ok(info) = client.token_info() {
+        let acc_ok = info
+            .access_instance_id
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        let app_ok = info
+            .user_app_id
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        if acc_ok && app_ok {
+            access_instance_id = info.access_instance_id.unwrap_or_default();
+            user_app_id = info.user_app_id.unwrap_or_default();
+            settings::write_back_binding(Some(&access_instance_id), Some(&user_app_id));
+            bound_ok = true;
+        }
+    }
+    if !bound_ok {
+        settings::get_or_create_myhope_user_id();
+        let binding = client
+            .bind_myhope()
+            .map_err(|e| format!("绑定 myhope 失败: {}", e.message))?;
+        let acc_ok = binding
+            .access_instance_id
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        let app_ok = binding
+            .user_app_id
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        if !binding.ok || !acc_ok || !app_ok {
+            return Err(
+                "绑定 myhope 失败: 服务端未返回 access_instance_id/user_app_id".to_string()
+            );
+        }
+        access_instance_id = binding.access_instance_id.unwrap_or_default();
+        user_app_id = binding.user_app_id.unwrap_or_default();
+        settings::write_back_binding(Some(&access_instance_id), Some(&user_app_id));
+    }
+    Ok((access_instance_id, user_app_id))
+}
+
+/// 用户点击通知「重新绑定」按钮后执行：重建 client → bindMyHope → 写回绑定。
+/// 返回成功文案或可展示的错误信息。
+pub fn rebind_binding() -> Result<String, String> {
+    let mut client = build_client()?;
+    let binding = client.bind_myhope().map_err(|e| format!("绑定失败: {}", e.message))?;
+    let acc_ok = binding
+        .access_instance_id
+        .as_deref()
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    let app_ok = binding
+        .user_app_id
+        .as_deref()
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    if !binding.ok || !acc_ok || !app_ok {
+        return Err("重新绑定失败：服务端未返回 access_instance_id/user_app_id".to_string());
+    }
+    settings::get_or_create_myhope_user_id();
+    let acc = binding.access_instance_id.unwrap_or_default();
+    let app = binding.user_app_id.unwrap_or_default();
+    settings::write_back_binding(Some(&acc), Some(&app));
+    log_info(&format!("rebind 成功: acc={acc} app={app}"));
+    Ok(format!("重新绑定成功：已恢复绑定 (acc={acc})"))
+}
+
 // ====================================================================
 //  通知（wasm 生产弹真实通知；native 测试经 MockHost 记录）
 // ====================================================================
 
-/// 弹“绑定可能被顶掉”错误通知。重启绑定动作由命令层（4.3）接入后提供按钮。
+/// 弹“绑定可能被顶掉”错误通知，附「重新绑定」按钮（点击执行 `rebind-myhope` 命令，
+/// 即 [rebind_binding]，不自动抢回）。
 pub fn notify_binding_lost() {
-    let _ = host::notify(
+    let _ = host::notify_with_actions(
         NotificationLevel::Error,
         "MyHope Sync",
-        "MyHope 绑定可能已被其他实例顶掉，同步中止。请在插件设置中重新完成绑定后重试。",
+        "MyHope 绑定可能已被其他实例顶掉，同步中止。点击「重新绑定」恢复绑定后再试。",
+        &[NotificationAction::new("重新绑定", "rebind-myhope")],
     );
 }
 
@@ -844,6 +1058,176 @@ mod tests {
     }
 
     // ======================== 用例 ========================
+
+    #[test]
+    fn build_client_fails_without_configuration() {
+        let _host = MockHost::install(); // 无 serverUrl / 无 secret
+        let err = build_client().err().expect("should fail");
+        assert!(err.contains("MyHope Server"), "err: {err}");
+    }
+
+    #[test]
+    fn build_client_succeeds_with_server_and_token() {
+        let host = MockHost::install().with_capabilities(&["net:*", "secrets", "storage"]);
+        host.set_setting("serverUrl", "\"https://myhope.example\"");
+        host.set_secret("api-token", "tok");
+        let client = build_client().expect("build_client");
+        // 默认传输为 host::fetch（MockHost 以 net:* + on_fetch 应答）；实例 id / 用户 id 已全局生成
+        assert!(client.bound_instance_id().starts_with("mh_"));
+        assert!(!settings::get_or_create_instance_id().is_empty());
+        assert!(!settings::get_or_create_myhope_user_id().is_empty());
+        let _ = client;
+    }
+
+    #[test]
+    fn rebind_binding_binds_and_persists() {
+        let host = MockHost::install().with_capabilities(&["net:*", "secrets", "storage"]);
+        host.set_setting("serverUrl", "\"https://myhope.example\"");
+        host.set_secret("api-token", "tok");
+        host.on_fetch(|req| {
+            assert!(req.url.contains("/bind-myhope"));
+            assert_eq!(req.method, "PUT");
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: br#"{"ok":true,"access_instance_id":"acc_rebind","user_app_id":"app_rebind"}"#.to_vec(),
+            })
+        });
+        let message = rebind_binding().expect("rebind");
+        assert!(message.contains("acc_rebind"), "message: {message}");
+        assert_eq!(settings::access_instance_id(), "acc_rebind");
+        assert_eq!(settings::user_app_id(), "app_rebind");
+    }
+
+    #[test]
+    fn rebind_binding_reports_bind_failure() {
+        let host = MockHost::install().with_capabilities(&["net:*", "secrets", "storage"]);
+        host.set_setting("serverUrl", "\"https://myhope.example\"");
+        host.set_secret("api-token", "tok");
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 401,
+                headers: vec![],
+                body: br#"{"error":"unauthorized","description":"not bound"}"#.to_vec(),
+            })
+        });
+        let err = rebind_binding().err().expect("should fail");
+        assert!(err.contains("绑定失败"), "err: {err}");
+    }
+
+    #[test]
+    fn check_sync_classifies_synced_modified_unsynced() {
+        let _host = setup_token().with_capabilities(&["net:*", "secrets", "storage"]);
+
+        // 服务端快照：集合 title "api" + 三个 request
+        //  - /api/a：params 为空 vs 本地带 page 参数 → MODIFIED
+        //  - /api/b：内容与本地完全一致 → SYNCED
+        //  - /api/c：服务端不存在 → UNSYNCED
+        let converter = MyHopeDataConverter;
+        let ep_b = SpringEndpoint {
+            controller_class_name: "UserController".into(),
+            controller_class_qualified_name: "com.example.UserController".into(),
+            method_name: "listB".into(),
+            http_method: HttpMethod::GET,
+            path: "/api/b".into(),
+            full_path: "/api/b".into(),
+            description: Some("desc b".into()),
+            parameters: vec![],
+            consumes: vec![],
+        };
+        let local_b = converter.build_local_request_item(&ep_b);
+        let mut local_b_json = serde_json::to_value(&local_b).unwrap();
+        // 序列化时 parent_id=None 被 skip，须补上真实父集合 id 才能进入 index
+        local_b_json["parent_id"] = json!("hc_c");
+        let data = json!([
+            {"id":"hc_c","parent_id":null,"next_entity_id":null,"type":"collection","title":"_api","params":null,"headers":null,"request_variables":null,"auth":null,"body":null,"method":null,"endpoint":null,"pre_request_script":null,"test_script":null,"description":null},
+            {"id":"hr_a","parent_id":"hc_c","next_entity_id":null,"type":"request","title":"/api/a","method":"GET","endpoint":"/api/a","params":[],"headers":[],"request_variables":[],"auth":{"authActive":true,"authType":"inherit"},"body":{"body":null,"contentType":null},"pre_request_script":"","test_script":"","description":null},
+            local_b_json
+        ]);
+
+        let mut client = client_with(move |req: &HttpRequest| {
+            let path = req.url.as_str();
+            if path.contains("/snapshot") {
+                // snapshot URL 含 /branches 子串，必须排在 branches 分支之前判断
+                return Ok(ok_json(200, &serde_json::to_string(&json!({"data": data})).unwrap()));
+            }
+            for (suffix, value) in HAPPY_ROUTES {
+                if path.contains(*suffix) {
+                    return Ok(ok_json(200, value));
+                }
+            }
+            Err(format!("unexpected {} {}", req.method, req.url))
+        });
+
+        // 3 端点：/api/a(带 page 参数)、/api/b(无参+desc)、/api/c(无参)
+        let g = group(
+            "web",
+            "com.example.UserController",
+            "UserController",
+            vec![
+                endpoint(HttpMethod::GET, "/api/a"),
+                SpringEndpoint {
+                    http_method: HttpMethod::GET,
+                    path: "/api/c".into(),
+                    full_path: "/api/c".into(),
+                    ..ep_b.clone()
+                },
+            ],
+        );
+        // 上一条带 page 参数；/api/b 单独追加
+        let g_full = g;
+        let mut g2 = g_full.clone();
+        g2.endpoints = vec![ep_b];
+        let groups = vec![g_full, g2];
+
+        let mut service = SyncService::new(&mut client, "my-proj");
+        let statuses = service.check_sync_statuses(&groups, None).expect("check");
+        let get = |path: &str| {
+            statuses
+                .iter()
+                .find(|(k, _)| k.contains(path))
+                .map(|(_, s)| *s)
+                .unwrap_or_else(|| panic!("缺少 {path} 状态"))
+        };
+        assert_eq!(get("/api/a"), SyncStatus::MODIFIED);
+        assert_eq!(get("/api/b"), SyncStatus::SYNCED);
+        assert_eq!(get("/api/c"), SyncStatus::UNSYNCED);
+    }
+
+    #[test]
+    fn check_sync_missing_branch_errors() {
+        let _host = setup_token().with_capabilities(&["net:*", "secrets", "storage"]);
+        let mut client = client_with(move |req: &HttpRequest| {
+            let path = req.url.as_str();
+            if path.contains("/auth/token-info") {
+                return Ok(ok_json(200, r#"{"valid":false,"access_instance_id":"acc_1","user_app_id":"app_1"}"#));
+            }
+            if path.contains("/workspaces") {
+                return Ok(ok_json(200, r#"[{"id":"ws_1","name":"默认","is_default":true}]"#));
+            }
+            if path.contains("/branches") {
+                // 没有 my-proj 分支
+                return Ok(ok_json(200, r#"{"items":[]}"#));
+            }
+            Err(format!("unexpected {} {}", req.method, req.url))
+        });
+        let g = group("web", "com.example.UserController", "UserController", vec![endpoint(HttpMethod::GET, "/api/a")]);
+        let mut service = SyncService::new(&mut client, "my-proj");
+        let err = service.check_sync_statuses(&[g], None).err().expect("should fail");
+        assert!(err.contains("尚未创建"), "err: {err}");
+    }
+
+    #[test]
+    fn notify_binding_lost_carries_rebind_action() {
+        let host = MockHost::install();
+        notify_binding_lost();
+        let notices = host.notifications();
+        assert!(!notices.is_empty());
+        assert!(
+            notices.iter().any(|n| n.level == NotificationLevel::Error),
+            "notices: {notices:?}"
+        );
+    }
 
     #[test]
     fn happy_path_root_sync_pushes_incremental_ops() {

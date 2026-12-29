@@ -20,17 +20,20 @@ pub mod protocol;
 pub mod search;
 pub mod store;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use openidea_plugin::{
-    Appearance, Error, Invocation, NotificationLevel,
+    Appearance, Error, FileDialog, FileFilter, Invocation, NotificationLevel, PickItem,
     host,
     views::{Body, View, ViewEvent, Viewport, Views},
 };
 use serde::Serialize;
 
+use crate::settings;
 use crate::spring::parser::{ControllerGroup, SpringEndpoint};
+use crate::sync::bridge;
 use crate::sync::model::SyncStatus;
+use crate::sync::service::{self, SyncService};
 use crate::views::data::{ScanResult, SourceLocation};
 use crate::views::panel::{CopyKind, build_copy_text, build_panel_rows, endpoint_key, status_str, COLUMNS};
 use crate::views::protocol::{ClientMessage, SortSnapshot, UiSnapshot};
@@ -92,6 +95,8 @@ pub struct MyHopeViews {
     port: u16,
     /// 面板状态栏文案。
     panel_status: String,
+    /// 最近一次「检查同步」的端点状态表（键=端点内存键）。
+    statuses: BTreeMap<String, SyncStatus>,
     panel: PanelRuntime,
     search: SearchRuntime,
     /// 上次扫描的错误（用于刷新失败提示）。
@@ -107,6 +112,7 @@ impl Default for MyHopeViews {
             scan: None,
             port: panel::DEFAULT_PORT,
             panel_status: String::new(),
+            statuses: BTreeMap::new(),
             panel: PanelRuntime::default(),
             search: SearchRuntime::default(),
             last_scan_error: None,
@@ -207,7 +213,7 @@ impl MyHopeViews {
     fn panel_boot_json(&self) -> Result<String, Error> {
         let labels = self.labels();
         let scan = self.scan.as_ref().ok_or_else(|| Error::from("no scan yet"))?;
-        let rows = build_panel_rows(scan, &self.endpoint_statuses());
+        let rows = build_panel_rows(scan, self.endpoint_statuses());
         let modules = scan.modules();
         let boot = PanelBoot {
             rows: rows.iter().map(|r| RowPayload {
@@ -259,9 +265,9 @@ impl MyHopeViews {
         serde_json::to_string(&boot).map_err(|e| Error::from(format!("serialize panel boot: {e}")))
     }
 
-    /// 端点状态表（当前未接服务层，恒为空 = 全部未同步；[`build_panel_rows`] 兜底 UNSYNCED）。
-    fn endpoint_statuses(&self) -> BTreeMap<String, SyncStatus> {
-        BTreeMap::new()
+    /// 端点状态表（最近一次「检查同步」的结果；空=全部未同步，[`build_panel_rows`] 兜底 UNSYNCED）。
+    fn endpoint_statuses(&self) -> &BTreeMap<String, SyncStatus> {
+        &self.statuses
     }
 
     /// 按端点内存键查找 (group, endpoint)。
@@ -366,16 +372,10 @@ impl MyHopeViews {
                     }
                 }
             }
-            ClientMessage::SyncSelected | ClientMessage::CheckSync | ClientMessage::Export => {
-                let labels = self.labels();
-                host::notify(NotificationLevel::Info, "MyHope Sync", labels.service_pending);
-                Ok(())
-            }
-            ClientMessage::Settings => {
-                let labels = self.labels();
-                host::notify(NotificationLevel::Info, "MyHope Sync", labels.service_pending);
-                Ok(())
-            }
+            ClientMessage::SyncSelected => self.sync_checked_endpoints(),
+            ClientMessage::CheckSync => self.check_scan_statuses(),
+            ClientMessage::Export => self.export_to_csv(ctx),
+            ClientMessage::Settings => self.pick_sync_target(),
             // 搜索类消息不应到达面板，忽略即可。
             ClientMessage::Search { .. }
             | ClientMessage::More
@@ -383,7 +383,272 @@ impl MyHopeViews {
         }
     }
 
-    // ---- 搜索消息 ----
+    // ---- 同步 / 检查 / 导出 / 目标选择（接入服务层） ----
+
+    /// 面板进度/结果 toast（回推到页面，不刷新 frame）。
+    fn toast(&self, text: &str) -> Result<(), Error> {
+        let message = serde_json::json!({ "op": "toast", "text": text });
+        host::post_view_message(PANEL_VIEW, &message.to_string())?;
+        Ok(())
+    }
+
+    /// 同步用的工程名（分支默认名 / PR 标题回落）。
+    fn project_name_for_sync(&self) -> String {
+        if !self.default_module.trim().is_empty() {
+            return self.default_module.clone();
+        }
+        self.project_root
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("project")
+            .to_string()
+    }
+
+    /// 当前选择的目标集合 id（空=根级）。
+    fn current_target_collection() -> Option<String> {
+        let saved = crate::settings::project_target_collection_id();
+        if saved.is_empty() {
+            None
+        } else {
+            Some(saved)
+        }
+    }
+
+    /// 面板「同步选中」：把勾选端点经桥接送入 [SyncService] 增量同步，并刷新状态。
+    fn sync_checked_endpoints(&mut self) -> Result<(), Error> {
+        let (model_groups, checked, target) = {
+            let scan = self.scan.as_ref().ok_or_else(|| Error::from("尚未扫描，无法同步"))?;
+            let checked: BTreeSet<String> = self.panel.snapshot.checked.iter().cloned().collect();
+            if checked.is_empty() {
+                self.toast("未勾选任何端点，无法同步")?;
+                return Ok(());
+            }
+            let filtered = bridge::filter_groups_by_keys(&scan.groups, &checked);
+            if filtered.is_empty() {
+                self.toast("勾选的端点已不在扫描结果中，请先刷新")?;
+                return Ok(());
+            }
+            (bridge::controller_groups(&filtered), checked, Self::current_target_collection())
+        };
+
+        let mut client = service::build_client().map_err(|e| Error::from(e))?;
+        let project_name = self.project_name_for_sync();
+        let mut svc = SyncService::new(&mut client, &project_name);
+        let result = svc.sync_to_myhope(&model_groups, target.as_deref());
+
+        if svc.binding_lost {
+            // 绑定被顶掉：sync_to_myhope 内部已调 notify_binding_lost 弹通知（含重绑按钮），
+            // 这里只清状态，避免重复通知。
+            self.statuses.clear();
+            return Ok(());
+        }
+
+        let summary = format!(
+            "同步完成：成功 {}，失败 {}（集合 +{}，请求 +{} / 更新 {}）{}",
+            result.success,
+            result.failed,
+            result.collections_created,
+            result.requests_created,
+            result.requests_updated,
+            if result.pr_created { "；PR 已创建" } else { "" },
+        );
+        if result.errors.is_empty() {
+            for key in &checked {
+                self.statuses.insert(key.clone(), SyncStatus::SYNCED);
+            }
+            self.toast(&summary)?;
+        } else {
+            self.toast(&format!("{summary}：{}", result.errors.join("；")))?;
+        }
+        host::refresh_view(PANEL_VIEW);
+        Ok(())
+    }
+
+    /// 面板「检查同步」：只读比对服务端快照，填充各端点状态列。
+    fn check_scan_statuses(&mut self) -> Result<(), Error> {
+        let model_groups = {
+            let scan = self.scan.as_ref().ok_or_else(|| Error::from("尚未扫描，无法检查"))?;
+            bridge::controller_groups(&scan.groups)
+        };
+        if model_groups.is_empty() || model_groups.iter().all(|g| g.endpoints.is_empty()) {
+            self.toast("没有可检查的端点")?;
+            return Ok(());
+        }
+        let target = Self::current_target_collection();
+
+        let mut client = service::build_client().map_err(|e| Error::from(e))?;
+        let project_name = self.project_name_for_sync();
+        let mut svc = SyncService::new(&mut client, &project_name);
+        match svc.check_sync_statuses(&model_groups, target.as_deref()) {
+            Ok(statuses) => {
+                let synced = statuses
+                    .values()
+                    .filter(|s| **s == SyncStatus::SYNCED)
+                    .count();
+                let modified = statuses
+                    .values()
+                    .filter(|s| **s == SyncStatus::MODIFIED)
+                    .count();
+                let unsynced = statuses
+                    .values()
+                    .filter(|s| **s == SyncStatus::UNSYNCED)
+                    .count();
+                self.statuses = statuses;
+                host::refresh_view(PANEL_VIEW);
+                self.toast(&format!(
+                    "检查完成：已同步 {synced}，已修改 {modified}，未同步 {unsynced}"
+                ))?;
+                Ok(())
+            }
+            Err(e) => {
+                host::notify(NotificationLevel::Error, "MyHope Sync", &e);
+                Ok(())
+            }
+        }
+    }
+
+    /// 面板「导出 CSV」：基于当前扫描与状态生成 CSV（UTF-8 BOM），弹保存框写入工程。
+    fn export_to_csv(&mut self, ctx: &Invocation) -> Result<(), Error> {
+        let rows = {
+            let Some(scan) = self.scan.as_ref() else {
+                self.toast("尚未扫描，无法导出")?;
+                return Ok(());
+            };
+            build_panel_rows(scan, &self.statuses)
+        };
+        if rows.is_empty() {
+            self.toast("没有可导出的数据")?;
+            return Ok(());
+        }
+        let csv = build_csv(&rows);
+        let project = match ctx.project() {
+            Some(p) => p,
+            None => {
+                host::notify(NotificationLevel::Warning, "MyHope Sync", "未打开工程，无法导出文件");
+                return Ok(());
+            }
+        };
+        let dialog = FileDialog {
+            save: true,
+            name: Some("myhope-endpoints.csv".to_string()),
+            filters: vec![FileFilter {
+                name: "CSV".to_string(),
+                extensions: vec!["csv".to_string()],
+            }],
+        };
+        let Some(path) = host::pick_file("导出端点 CSV", &dialog)? else {
+            return Ok(()); // 用户取消
+        };
+        project.write_file(&path, &csv)?;
+        let file_name = path.rsplit('/').next().unwrap_or(&path);
+        self.toast(&format!("已导出 {} 条到 {file_name}", rows.len()))?;
+        Ok(())
+    }
+
+    /// 面板「设置目标」：以选择向导选择同步工作空间与分支（TargetPicker 的视图内移植）。
+    fn pick_sync_target(&mut self) -> Result<(), Error> {
+        let target = Self::current_target_collection();
+        let mut client = service::build_client().map_err(|e| Error::from(e))?;
+        let (acc, app) =
+            service::resolve_client_binding(&mut client).map_err(Error::from)?;
+
+        // 第一步：选工作空间
+        let workspaces = client
+            .list_workspaces(&acc, &app)
+            .map_err(|e| Error::from(format!("获取工作空间失败: {}", e.message)))?;
+        if workspaces.is_empty() {
+            return Err(Error::from("没有可用工作空间"));
+        }
+        let ws_items: Vec<PickItem> = workspaces
+            .iter()
+            .map(|w| PickItem {
+                key: w.id.clone(),
+                label: w.name.clone(),
+                description: if w.is_default { Some("默认".to_string()) } else { None },
+            })
+            .collect();
+        let Some(workspace_id) = host::pick("选择同步工作空间", &ws_items)? else {
+            return Ok(()); // 取消
+        };
+        settings::set_project_workspace_id(&workspace_id);
+
+        // 第二步：选分支
+        let branches = client
+            .list_branches(&acc, &app, 1, 50)
+            .map_err(|e| Error::from(format!("获取分支失败: {}", e.message)))?;
+        if branches.is_empty() {
+            self.toast("工作空间中还没有分支，执行同步时将自动创建")?;
+            return Ok(());
+        }
+        let br_items: Vec<PickItem> = branches
+            .iter()
+            .map(|b| PickItem {
+                key: b.id.clone(),
+                label: b.name.clone(),
+                description: if b.is_primary { Some("主分支".to_string()) } else { None },
+            })
+            .collect();
+        let Some(branch_id) = host::pick("选择同步分支", &br_items)? else {
+            return Ok(());
+        };
+        if let Some(b) = branches.iter().find(|b| b.id == branch_id) {
+            settings::set_project_branch_id(&branch_id);
+            settings::set_project_branch_name(&b.name);
+        }
+
+        let target_hint = match &target {
+            Some(t) => format!("，目标集合 {t}"),
+            None => "（根级）".to_string(),
+        };
+        self.toast(&format!("同步目标已设置：工作空间 + 分支{target_hint}"))?;
+        Ok(())
+    }
+
+    /// 编辑器上下文菜单的「复制」命令：由光标定位到所在方法，输出对应文本到剪贴板。
+    ///
+    /// 光标不在任何扫描到的方法内（如类声明之前、非本工程文件、未扫描）时返回错误，
+    /// 由命令层如实告知用户。
+    pub fn copy_at_editor(&mut self, ctx: &Invocation, kind: CopyKind) -> Result<(), Error> {
+        let Some(editor) = ctx.editor() else {
+            return Err(Error::from("没有打开文件，无法定位端点"));
+        };
+        let path = editor.path();
+        let selections = editor.selections()?;
+        let Some(selection) = selections.first() else {
+            return Err(Error::from("没有可用的光标位置"));
+        };
+        let cursor_line = selection.start.line;
+
+        self.ensure_scan(ctx)?;
+        let Some(scan) = self.scan.as_ref() else {
+            return Err(Error::from("尚未扫描工程，无法定位端点"));
+        };
+        let Some((_, endpoint)) = data::endpoint_at_cursor(scan, &path, cursor_line) else {
+            return Err(Error::from(format!(
+                "光标不在 Spring 方法内（{} 第 {} 行）",
+                path, cursor_line
+            )));
+        };
+        let text = panel::build_copy_text(kind, endpoint, self.port).map_err(Error::from)?;
+        host::copy_to_clipboard(&text)?;
+        host::notify(NotificationLevel::Info, "MyHope Sync", &text);
+        Ok(())
+    }
+
+    /// 对应「文件保存/内容变化」事件：重新扫描工程并刷新两个视图。
+    ///
+    /// 由 [crate::Main] 的事件挂在 `activate` 订阅的 FileSaved/FilesChanged 后调用。
+    pub fn refresh_after_project_change(&mut self, ctx: &Invocation) -> Result<(), Error> {
+        if let Some(project) = ctx.project() {
+            let root = project.root()?;
+            self.scan_project(&project, &root)?;
+        }
+        host::refresh_view(PANEL_VIEW);
+        host::refresh_view(SEARCH_VIEW);
+        Ok(())
+    }
 
     fn handle_search(&mut self, message: ClientMessage, ctx: &Invocation) -> Result<(), Error> {
         match message {
@@ -490,6 +755,35 @@ fn column_title<'a>(labels: &'a i18n::Labels, id: &'a str) -> &'a str {
         "project" => labels.column_project,
         _ => id,
     }
+}
+
+/// CSV 字段转义：含逗号/双引号/换行的字段用双引号包裹（双引号加倍）。
+fn csv_escape(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+/// 从面板行生成 CSV 文本（UTF-8 BOM 前缀，列头固定，无 BOM 的 Excel 中文会乱码）。
+fn build_csv(rows: &[crate::views::panel::PanelRow]) -> String {
+    let mut out = String::from("\u{feff}");
+    out.push_str("Index,Path,Method,Controller,Parameters,Module,Status,Description\n");
+    for row in rows {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{}\n",
+            row.index,
+            csv_escape(&row.path),
+            row.method,
+            csv_escape(&row.controller),
+            csv_escape(&row.params),
+            csv_escape(&row.project),
+            status_str(row.status),
+            csv_escape(row.description.as_deref().unwrap_or("")),
+        ));
+    }
+    out
 }
 
 impl Views for MyHopeViews {
@@ -634,6 +928,37 @@ public class UserController {
 
     fn mock_project() -> MockHost {
         let host = MockHost::install();
+        host.add_file(
+            "web/src/main/java/com/example/api/UserController.java",
+            USER_CONTROLLER,
+        );
+        host.add_file("web/pom.xml", "<project/>");
+        host
+    }
+
+    /// 直接索引的 JSON 应答。
+    fn mock_json(status: u16, text: &str) -> openidea_plugin::HttpResponse {
+        openidea_plugin::HttpResponse {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: text.as_bytes().to_vec(),
+        }
+    }
+
+    /// 带网络/storage/secrets + 工程读写/编辑器能力的 mock 工程宿主（views 动作测试需要 project.read）。
+    fn mock_project_online() -> MockHost {
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "project.write",
+            "editor.read",
+            "editor.write",
+            "clipboard",
+            "net:*",
+            "secrets",
+            "storage",
+        ]);
+        host.set_setting("serverUrl", "\"https://myhope.example\"");
+        host.set_secret("api-token", "tok");
         host.add_file(
             "web/src/main/java/com/example/api/UserController.java",
             USER_CONTROLLER,
@@ -790,5 +1115,159 @@ public class UserController {
         let invocation = host.invocation();
         assert!(views.render("nope", None, &invocation).is_err());
         views.handle("nope", ViewEvent::Button("x".into()), &invocation).unwrap();
+    }
+
+    // ---- 服务动作（check / sync / export / target） ----
+
+    #[test]
+    fn check_sync_fills_all_unsynced_when_server_empty() {
+        let host = mock_project_online();
+        settings::set_project_branch_name("web");
+        host.on_fetch(|req| {
+            let url = req.url.as_str();
+            if url.contains("/auth/token-info") {
+                return Ok(mock_json(200, r#"{"valid":false,"access_instance_id":"acc_1","user_app_id":"app_1"}"#));
+            }
+            if url.contains("/workspaces") {
+                return Ok(mock_json(200, r#"[{"id":"ws_1","name":"默认","is_default":true}]"#));
+            }
+            if url.contains("/branches") && !url.contains("oplog") && !url.contains("snapshot") {
+                return Ok(mock_json(200, r#"{"items":[{"id":"br_1","name":"web"}]}"#));
+            }
+            if url.contains("/snapshot") {
+                return Ok(mock_json(200, r#"{"data":[]}"#));
+            }
+            Err(Error::from(format!("unexpected {url}")))
+        });
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        views.handle_panel(ClientMessage::CheckSync, &invocation).unwrap();
+        // 服务端空快照 → 全部未同步，且面板已刷新
+        assert!(!views.statuses.is_empty(), "statuses 应非空");
+        assert!(views.statuses.values().all(|s| *s == SyncStatus::UNSYNCED));
+        assert!(host.refreshed_views().contains(&PANEL_VIEW.to_string()));
+    }
+
+    #[test]
+    fn check_sync_notifies_on_missing_branch() {
+        let host = mock_project_online();
+        settings::set_project_branch_name("no-such");
+        host.on_fetch(|req| {
+            let url = req.url.as_str();
+            if url.contains("/auth/token-info") {
+                return Ok(mock_json(200, r#"{"valid":false,"access_instance_id":"acc_1","user_app_id":"app_1"}"#));
+            }
+            if url.contains("/workspaces") {
+                return Ok(mock_json(200, r#"[{"id":"ws_1","name":"默认","is_default":true}]"#));
+            }
+            if url.contains("/branches") && !url.contains("oplog") && !url.contains("snapshot") {
+                return Ok(mock_json(200, r#"{"items":[{"id":"br_1","name":"web"}]}"#));
+            }
+            Err(Error::from(format!("unexpected {url}")))
+        });
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        views.handle_panel(ClientMessage::CheckSync, &invocation).unwrap();
+        // 分支不存在 → 状态未填，弹错误通知
+        assert!(views.statuses.is_empty());
+        assert!(host.notifications().iter().any(|n| n.level == NotificationLevel::Error));
+    }
+
+    #[test]
+    fn sync_checked_endpoints_pushes_and_marks_synced() {
+        let host = mock_project_online();
+        settings::set_project_branch_name("web");
+        host.set_setting("serverUrl", "\"https://myhope.example\"");
+        host.set_secret("api-token", "tok");
+        host.on_fetch(move |req| {
+            let url = req.url.as_str();
+            if req.method == "POST" && url.contains("/branches/oplog") {
+                // 接受任意分批
+                let body: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+                let key = body["branch_ops"].as_object().unwrap().keys().next().unwrap().clone();
+                let base = body["branch_ops"][&key]["base_seq"].as_u64().unwrap();
+                let n = body["branch_ops"][&key]["ops"].as_array().unwrap().len();
+                let mut obj = serde_json::Map::new();
+                obj.insert(key.clone(), serde_json::json!({"accepted":true,"server_max_seq":base + n as u64,"commit_version":1}));
+                return Ok(mock_json(200, &serde_json::to_string(&obj).unwrap()));
+            }
+            if url.contains("/auth/token-info") {
+                return Ok(mock_json(200, r#"{"valid":false,"access_instance_id":"acc_1","user_app_id":"app_1"}"#));
+            }
+            if url.contains("/workspaces") {
+                return Ok(mock_json(200, r#"[{"id":"ws_1","name":"默认","is_default":true}]"#));
+            }
+            if url.contains("/branches/oplog/head") {
+                return Ok(mock_json(200, r#"{"branch_id":"br_1","workspace_id":"ws_1","current_seq":0,"head_commit_version":1}"#));
+            }
+            if url.contains("/branches") {
+                return Ok(mock_json(200, r#"{"items":[{"id":"br_1","name":"web"}]}"#));
+            }
+            if url.contains("/snapshot") {
+                return Ok(mock_json(200, r#"{"data":[]}"#));
+            }
+            Err(Error::from(format!("unexpected {url}")))
+        });
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        // 取扫描出的第一个端点 key 勾选
+        let scan = views.scan.as_ref().unwrap();
+        let group = &scan.groups[0];
+        let key = endpoint_key(group, &group.endpoints[0]);
+        views.handle_panel(
+            ClientMessage::State {
+                state: UiSnapshot { checked: vec![key.clone()], ..UiSnapshot::default() },
+            },
+            &invocation,
+        ).unwrap();
+        views.handle_panel(ClientMessage::SyncSelected, &invocation).unwrap();
+        // 同步成功 → 该端点被标记为已同步
+        assert_eq!(views.statuses.get(&key), Some(&SyncStatus::SYNCED));
+    }
+
+    #[test]
+    fn sync_without_checked_clears_no_errors() {
+        let host = mock_project_online();
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        // 未勾选 → toast 提示，不调服务
+        views.handle_panel(ClientMessage::SyncSelected, &invocation).unwrap();
+        assert!(host.view_messages().iter().any(|(v, m)| v == PANEL_VIEW && m.contains("toast")));
+    }
+
+    #[test]
+    fn csv_build_escapes_bom_and_lines() {
+        let host = mock_project();
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        let scan = views.scan.as_ref().expect("scan populated");
+        let rows = crate::views::panel::build_panel_rows(scan, &views.statuses);
+        assert!(!rows.is_empty(), "mock 工程应扫描出端点");
+        let csv = build_csv(&rows);
+        assert!(csv.starts_with('\u{feff}'), "CSV 必须以 UTF-8 BOM 开头");
+        assert!(csv.starts_with("\u{feff}Index,Path,Method,Controller,Parameters,Module,Status,Description\n"));
+        let lines: Vec<&str> = csv.trim_start_matches('\u{feff}').trim_end().split('\n').collect();
+        assert_eq!(lines.len(), rows.len() + 1, "行数 = 表头 + 数据行");
+        // 转义：含逗号/引号的字段需包裹并加倍引号
+        assert_eq!(csv_escape("a,b"), "\"a,b\"");
+        assert_eq!(csv_escape("he said \"hi\""), "\"he said \"\"hi\"\"\"");
+        assert_eq!(csv_escape("plain"), "plain");
+    }
+
+    #[test]
+    fn export_without_scan_toasts_no_data() {
+        let host = MockHost::install().with_capabilities(&["secrets", "storage"]);
+        host.set_setting("serverUrl", "\"https://myhope.example\"");
+        host.set_secret("api-token", "tok");
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        // 未扫描 → 提示无数据
+        views.handle_panel(ClientMessage::Export, &invocation).unwrap();
+        assert!(host.view_messages().iter().any(|(v, m)| v == PANEL_VIEW && m.contains("toast")));
     }
 }

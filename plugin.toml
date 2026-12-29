@@ -64,6 +64,12 @@ id = "copy-to-json"
 title = "MyHope Sync: Copy to JSON"
 category = "MyHope Sync"
 
+# 不在菜单/快捷键中注册：仅由「绑定被顶掉」通知的重绑按钮触发，避免用户误操作。
+[[contributes.commands]]
+id = "rebind-myhope"
+title = "MyHope Sync: Rebind MyHope Account"
+category = "MyHope Sync"
+
 # ---- Keymaps ----
 [[contributes.keymaps]]
 command = "global-search"
