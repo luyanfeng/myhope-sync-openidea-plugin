@@ -3,7 +3,7 @@ name = "MyHope Sync"
 version = "0.1.0"
 description = "Scan Spring Boot (Java) controllers and sync their REST endpoints to a MyHope Server branch snapshot."
 authors = []
-engines.openidea = "^1.27"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*", "on-view:myhope-panel", "on-view:myhope-search"]
 
