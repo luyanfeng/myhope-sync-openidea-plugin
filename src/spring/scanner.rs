@@ -1037,7 +1037,12 @@ fn skip_member_leftover(cursor: &mut Cursor) {
                 let _ = cursor.read_balanced_brace_block();
                 return;
             }
-            '}' => return,
+            // 游离的 `}`：本函数只处理「成员/顶级残留」，此时遇到的多余右花括号直接消费丢弃，
+            // 保证调用方（scan_source 顶级循环 / scan_members）每次迭代都前进，绝不原地空转。
+            '}' => {
+                cursor.bump();
+                return;
+            }
             '(' => {
                 let _ = cursor.read_balanced_paren_text();
             }
@@ -1238,6 +1243,9 @@ impl<'a> Cursor<'a> {
         let mut depth = 1_i32;
         let mut out = String::new();
         while let Some(c) = self.peek() {
+            if self.skip_comment() {
+                continue;
+            }
             self.pos += c.len_utf8();
             match c {
                 '<' => depth += 1,
@@ -1263,6 +1271,9 @@ impl<'a> Cursor<'a> {
         let mut depth = 1_i32;
         let mut out = String::new();
         while let Some(c) = self.peek() {
+            if self.skip_comment() {
+                continue;
+            }
             self.pos += c.len_utf8();
             match c {
                 '(' => depth += 1,
@@ -1311,6 +1322,9 @@ impl<'a> Cursor<'a> {
         let mut depth = 1_i64;
         let mut out = String::new();
         while let Some(c) = self.peek() {
+            if self.skip_comment() {
+                continue;
+            }
             self.pos += c.len_utf8();
             match c {
                 '{' => depth += 1,
@@ -1366,6 +1380,32 @@ impl<'a> Cursor<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// 若当前位置是注释起点（`//` 或 `/* */`），消费整个注释并返回 `true`（不写入 out）。
+    ///
+    /// 供平衡读取器（`{}`/`()`/`<>`）在维护嵌套深度前调用：注释文本里的 `{`/`}`/`(`/`)`/`<`/`>`（如
+    /// Javadoc 的 `{@code >}`、`{@link ...}`）不能参与层级计数，否则会把括号/花括号误判为提前闭合。
+    fn skip_comment(&mut self) -> bool {
+        let rest = &self.src[self.pos..];
+        if rest.starts_with("//") {
+            while let Some(c) = self.peek() {
+                self.pos += c.len_utf8();
+                if c == '\n' {
+                    break;
+                }
+            }
+            return true;
+        }
+        if rest.starts_with("/*") {
+            if let Some(end) = self.src[self.pos + 2..].find("*/") {
+                self.pos += end + 4; // `/*` + 内容 + `*/`
+            } else {
+                self.pos = self.src.len(); // 未闭合块注释：读到文件尾即可
+            }
+            return true;
+        }
+        false
     }
 
     /// 读取完整字符串字面量（含引号）。
@@ -1562,5 +1602,75 @@ public class SmsController {
         assert_eq!(params.len(), 1);
         assert_eq!(params[0].name, "names");
         assert!(params[0].varargs);
+    }
+
+    /// JAXB/WSDL 生成代码的 Javadoc 含 `{@code >}` / `{@link X }` 等花括号，不能破坏类体
+    /// 的 `{...}` 配平（否则类体被提前截断、尾随游离 `}` 使顶级扫描循环空转——曾导致
+    /// 视图渲染超 fuel 预算）。见 ObjectFactory.java 类实景。
+    #[test]
+    fn javadoc_braces_do_not_break_class_body() {
+        let src = r#"
+package com.example.wsdl;
+
+/**
+ * This object contains factory methods for each
+ * generated in the com.example.wsdl package.
+ * {@link GetMasterResultResponse }{@code <}{@link GetMasterResultResponse }{@code >}}
+ */
+@XmlRegistry
+public class ObjectFactory {
+
+    private final static QName _NAME = new QName("http://example.com/", "getMasterResult");
+
+    /**
+     * Create an instance of {@link GetMasterResult Response }
+     * {@code >}}
+     */
+    public GetMasterResult createGetMasterResult() {
+        return new GetMasterResult();
+    }
+
+    /**
+     * @param value 说明
+     */
+    @XmlElementDecl(namespace = "http://example.com/", name = "getMasterResultResponse")
+    public JAXBElement<GetMasterResultResponse> createGetMasterResultResponse(GetMasterResultResponse value) {
+        return new JAXBElement<GetMasterResultResponse>(_NAME, GetMasterResultResponse.class, null, value);
+    }
+}
+"#;
+        let file = scan_source(src);
+        assert_eq!(file.classes.len(), 1, "类体被注释内花括号截断时应只剩残缺类");
+        let cls = &file.classes[0];
+        assert_eq!(cls.simple_name, "ObjectFactory");
+        // 字段 `QName _NAME = new QName(...)` 会多出名为 QName 的「方法」（字段初始化器含调用），
+        // 属既有解析特性且无 @XxxMapping 注解不影响端点；此处只验证类体未被注释内花括号截断：
+        // 段末方法仍完整存在、且字段常量也解析到。
+        let names: Vec<&str> = cls.methods.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names.last(), Some(&"createGetMasterResultResponse"), "注释内 {{@code >}} 不得截断段末方法；got {names:?}");
+        assert!(names.contains(&"createGetMasterResult"));
+    }
+
+    /// `//` 行注释内的花括号同样不能影响类体配平。
+    #[test]
+    fn line_comment_braces_do_not_break_class_body() {
+        let src = r#"
+package com.example;
+@RestController
+public class C {
+    @GetMapping("/a")
+    public String a() { // comment with { } }}
+        return null;
+    }
+    @GetMapping("/b")
+    public String b() {
+        return null;
+    }
+}
+"#;
+        let file = scan_source(src);
+        assert_eq!(file.classes.len(), 1);
+        assert_eq!(file.classes[0].methods.len(), 2);
+        assert_eq!(file.classes[0].methods[1].name, "b");
     }
 }
