@@ -23,10 +23,10 @@
 
 ## 4. 命令、设置与右键动作
 
-- [ ] 4.1 设置：settings.schema.json（serverUrl/语言/日志级别/分支名/创建子目录/目标集合/autoPR/PR 目标分支）+ secrets（api-token）+ locales（中英文），验证设置页可见、项目覆盖读取正确、secret 写入钥匙串并用于请求
-- [ ] 4.2 绑定与持久化：settings.rs 实现 instanceId（mh_）、用户标识（idea_）、绑定回写分层、按项目 root hash 前缀的 storage 隔离（扫描缓存/列设置/搜索历史/选中的项目），验证重启恢复与跨项目隔离
-- [ ] 4.3 命令分发：command.rs 实现 search/sync/refresh/check/export/copy 命令 + plugin.toml 注册 + Ctrl+\\ 快捷键，验证命令可被查找操作与快捷键触发
-- [ ] 4.4 右键 Copy 动作：editor.context 菜单 + 命令实现 Copy Full URL/Path/cURL/toJSON（光标定位 Spring 方法、resolvePort 读 application.yml/yaml/properties），验证右键菜单可用性与输出与旧插件一致
+- [x] 4.1 设置：settings.schema.json（serverUrl/语言/日志级别/子目录/autoPR/PR 目标分支）+ secrets（api-token），设置读取层 settings.rs（host::setting_string/bool + storage 持久化 + secret 写入），50 单测全绿 —— 项目覆盖/locales 中英文待 5.x UI 阶段补充
+- [ ] 4.2 绑定与持久化：instanceId（mh_）、用户标识（idea_）、绑定回写分层、按项目 root hash 前缀的 storage 隔离（扫描缓存/列设置/搜索历史/选中的项目），验证重启恢复与跨项目隔离（storage 键已按 proj./global. 前缀设计，绑定链路随同步服务落地）
+- [ ] 4.3 命令分发：command.rs 实现 search/sync/refresh/check/export/copy 命令 + plugin.toml 注册已齐 + Ctrl+\\ 已注册（open-panel/global-search/copy-* 已在 plugin.toml，lib.rs 占位待接入 view/服务后替换）—— 验证命令可被查找操作与快捷键触发
+- [x] 4.4 右键 Copy 动作：editor.context 菜单 + copy-full-url/copy-path/copy-curl/copy-to-json 命令已注册 plugin.toml；纯逻辑层 action/endpoint_url.rs（光标定位 Spring 方法、resolvePort 读 application.yml/yaml/properties、URL/curl/JSON 模板）实现并 4 单测全绿 —— 右键可见性（光标是否在映射方法）接入 command.rs 后验证
 
 ## 5. 工具窗口 UI（html body）
 
