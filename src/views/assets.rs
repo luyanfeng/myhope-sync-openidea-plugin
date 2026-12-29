@@ -500,34 +500,62 @@ body {
   font-size: var(--openidea-font-size, 13px);
   color: var(--openidea-fg, #1f2328);
   background: var(--openidea-bg, #fff);
+}
+/* 双 Shift 弹窗式背景：半透明遮罩模拟浮层 */
+#backdrop {
+  position: fixed; inset: 0;
+  background: rgba(127, 131, 141, .24);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding-top: 7vh;
+}
+[data-theme="dark"] #backdrop { background: rgba(0, 0, 0, .45); }
+#shell {
+  width: min(680px, 94vw); max-height: 86vh;
   display: flex; flex-direction: column;
+  background: var(--openidea-bg, #fff);
+  border-radius: 10px;
+  border: 1px solid var(--openidea-border, #d9dde3);
+  box-shadow: 0 12px 48px rgba(0, 0, 0, .22), 0 2px 8px rgba(0, 0, 0, .12);
+  overflow: hidden;
 }
-#wrap { display: flex; flex-direction: column; height: 100%; }
-.titlebar {
-  display: flex; align-items: center; gap: 14px; padding: 6px 10px;
-  border-bottom: 1px solid var(--openidea-border, #e5e7eb);
+/* 顶部搜索条：放大镜 + 大输入框 + 分类标签 */
+.bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px 8px;
 }
-.titlebar .t { font-weight: 600; }
-.options { display: flex; gap: 12px; margin-left: auto; align-items: center; }
-.options label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 12px; }
-.options label.disabled { opacity: .5; }
-input[type="text"] {
-  margin: 8px 10px; padding: 6px 10px; flex: 0 0 auto;
-  border: 1px solid var(--openidea-border, #d1d5da); border-radius: 4px;
-  background: var(--openidea-bg-input, #fff); color: var(--openidea-fg, #1f2328);
-  font: inherit;
+.bar svg { flex: 0 0 auto; width: 18px; height: 18px; opacity: .5; }
+.bar input {
+  flex: 1 1 auto; border: none; outline: none; background: transparent;
+  font: inherit; font-size: 15px; color: var(--openidea-fg, #1f2328);
 }
-#list { flex: 1 1 auto; overflow: auto; }
-.hit { padding: 4px 10px; cursor: pointer; }
+.bar input::placeholder { color: var(--openidea-fg-muted, #8c959f); }
+.cat {
+  flex: 0 0 auto; font-size: 11px; color: var(--openidea-fg-muted, #8c959f);
+  padding: 2px 9px; border: 1px solid var(--openidea-border, #d9dde3); border-radius: 999px;
+}
+.options {
+  display: flex; gap: 14px; align-items: center;
+  padding: 2px 14px 8px; border-bottom: 2px solid var(--openidea-accent, #3574f0);
+  font-size: 12px; color: var(--openidea-fg-muted, #5c6570);
+}
+.options label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
+.options label.disabled { opacity: .45; pointer-events: none; }
+#list { flex: 1 1 auto; overflow: auto; padding: 4px 0; }
+.hit { padding: 6px 14px; cursor: pointer; border-left: 2px solid transparent; }
 .hit .l1 { line-height: 20px; }
 .hit .l2 { font-size: 11px; color: var(--openidea-fg-muted, #656d76); }
 .hit mark { background: #fff59d; color: #000; border-radius: 2px; }
 [data-theme="dark"] .hit mark { background: #8a7d00; color: #fff; }
 .hit:hover { background: var(--openidea-bg-hover, #eef0f2); }
-.hit.selected { background: var(--openidea-bg-selected, rgba(9,105,218,.14)); }
-.placeholder { padding: 12px 10px; color: var(--openidea-fg-muted, #656d76); font-style: italic; }
-.loadmore { padding: 8px 10px; text-align: center; }
-.statusbar { display: flex; gap: 12px; padding: 4px 10px; border-top: 1px solid var(--openidea-border,#e5e7eb); color: var(--openidea-fg-muted,#656d76); font-size: 11px; flex: 0 0 auto; }
+.hit.selected { background: var(--openidea-bg-selected, rgba(9, 105, 218, .14)); border-left-color: var(--openidea-accent, #3574f0); }
+.placeholder { padding: 16px 14px; color: var(--openidea-fg-muted, #656d76); font-style: italic; }
+.loadmore { padding: 10px; text-align: center; color: var(--openidea-accent, #3574f0); cursor: pointer; }
+/* 底部：匹配统计在左，快捷键提示在右（对齐双 Shift 状态栏） */
+.statusbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 5px 14px; border-top: 1px solid var(--openidea-border, #e5e7eb);
+  color: var(--openidea-fg-muted, #656d76); font-size: 11px; flex: 0 0 auto;
+}
 "#;
 
 /// 全局搜索视图脚本。
@@ -779,19 +807,25 @@ pub fn search_document(labels_json: &str, labels: &crate::views::i18n::Labels, t
 </style>
 </head>
 <body>
-<div id="wrap">
-  <div class="titlebar">
-    <span class="t">{search_title}</span>
-    <input type="text" id="q" placeholder="{search_placeholder}">
+<div id="backdrop">
+  <div id="shell">
+    <div class="bar">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.6 10.6 L14.2 14.2"/></svg>
+      <input type="text" id="q" autocomplete="off" spellcheck="false" placeholder="{search_placeholder}">
+      <span class="cat">{search_title}</span>
+    </div>
     <div class="options">
       <label><input type="checkbox" id="opt-module"> {search_limit_module}</label>
       <label><input type="checkbox" id="opt-case"> {search_case_sensitive}</label>
       <label><input type="checkbox" id="opt-words"> {search_word_match}</label>
       <label><input type="checkbox" id="opt-order" checked> {search_ignore_order}</label>
     </div>
+    <div id="list"></div>
+    <div class="statusbar">
+      <span id="search-status"></span>
+      <span class="hints">{search_navigate_hint} · {search_history_hint}</span>
+    </div>
   </div>
-  <div id="list"></div>
-  <div class="statusbar"><span id="search-status"></span></div>
 </div>
 <script>
 window.__MYHOPE__ = {boot};
@@ -810,5 +844,7 @@ window.__MYHOPE__ = {boot};
         search_case_sensitive = labels.search_case_sensitive,
         search_word_match = labels.search_word_match,
         search_ignore_order = labels.search_ignore_order,
+        search_navigate_hint = labels.search_navigate_hint,
+        search_history_hint = labels.search_history_hint,
     )
 }

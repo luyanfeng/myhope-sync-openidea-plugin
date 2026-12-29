@@ -259,8 +259,7 @@ pub fn search_scan(scan: &ScanResult, query: &str, options: &SearchOptions) -> V
         return Vec::new();
     }
     let terms = if options.word_match {
-        split_terms(raw)
-    } else {
+        split_terms(raw)    } else {
         vec![raw.to_string()]
     };
     let mut hits = Vec::new();
@@ -276,6 +275,18 @@ pub fn search_scan(scan: &ScanResult, query: &str, options: &SearchOptions) -> V
                 continue;
             }
             hits.push(build_hit(group, endpoint, &terms, options));
+        }
+    }
+    hits
+}
+
+/// 空查询的初始建议：返回全部端点（无高亮）。双 Shift 式搜索打开即可浏览全部接口。
+pub fn initial_suggestions(scan: &ScanResult) -> Vec<SearchHit> {
+    let options = SearchOptions::default();
+    let mut hits = Vec::new();
+    for group in &scan.groups {
+        for endpoint in &group.endpoints {
+            hits.push(build_hit(group, endpoint, &[], &options));
         }
     }
     hits

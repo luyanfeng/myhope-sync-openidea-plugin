@@ -85,11 +85,11 @@ macro_rules! labels_zh {
             filter_placeholder: "^为排除，按方法/路径/接口类过滤...",
             filter_synced_only: "仅已同步",
             filter_no_match: "无匹配行（调整过滤条件）",
-            project_all: "项目: 全部",
-            project_button_all: "项目: 全部",
-            project_single: "项目: {0}",
-            project_multi: "项目: {0} +",
-            project_none: "项目: (无)",
+            project_all: "项目:全部",
+            project_button_all: "项目:全部",
+            project_single: "项目:{0}",
+            project_multi: "项目:{0} +",
+            project_none: "项目:(无)",
             project_invert: "反选",
 
             button_refresh: "刷新",
@@ -262,7 +262,7 @@ mod tests {
         let text = Labels::format(labels.status_scan_result, &["12", "3", "core, web"]);
         assert_eq!(text, "上次扫描: 12 端点 / 3 Controller (core, web)");
         // 缺参数时保留原样，便于发现问题
-        assert_eq!(Labels::format(labels.project_single, &[]), "项目: {0}");
+        assert_eq!(Labels::format(labels.project_single, &[]), "项目:{0}");
         assert_eq!(Labels::format("no placeholders", &["x"]), "no placeholders");
     }
 }

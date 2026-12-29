@@ -76,13 +76,6 @@ command = "global-search"
 key = "Ctrl+Backslash"
 mac = "Ctrl+Backslash"
 
-# ---- Search Everywhere（双 Shift 弹窗）----
-# 在 IDE 双 Shift 搜索弹窗里注册「接口」分类：复用端点扫描结果做查询过滤，
-# 选中项以 Location 跳源码 / 退回 open-endpoint 命令打开。
-[[contributes.searchCategories]]
-id = "endpoints"
-title = "接口"
-
 # ---- Editor context menu ----
 [[contributes.menus]]
 menu = "editor.context"
