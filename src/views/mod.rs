@@ -135,20 +135,29 @@ impl MyHopeViews {
     }
 
     /// 确保在当前工程下已完成扫描（工程变了则重新扫描并从 storage 装载偏好）。
-    fn ensure_scan(&mut self, ctx: &Invocation) -> Result<(), Error> {
+    ///
+    /// 返回是否真的发生了（重）扫描：视图页初次加载发 `ready` 后需要据此决定是否刷新
+    /// （避免「ready → 刷新 → 页面重载 → 再 ready」的刷新循环）。
+    fn ensure_scan(&mut self, ctx: &Invocation) -> Result<bool, Error> {
         let Some(project) = ctx.project() else {
             self.panel_status = self.labels().no_project.to_string();
-            return Ok(());
+            return Ok(false);
         };
         let root = project.root()?;
         if self.scan.is_some() && self.project_root == root {
-            return Ok(());
+            return Ok(false);
         }
-        self.scan_project(&project, &root)
+        self.scan_project(&project, &root)?;
+        Ok(true)
     }
 
     /// 实际执行一次扫描（刷新也会调用）。扫描是 host 调用，不静默吞错。
+    ///
+    /// 扫描要读整个工程并做纯 wasm 解析，属于重活：用 [host::begin_task] 把当前调用的
+    /// CPU/fuel 预算从 5s（5e9 fuel）扩到 60s，避免在视图渲染 / 页面消息 / 事件回调里
+    /// 因超预算被宿主中止（曾导致「exceeded its CPU budget」）。
     fn scan_project(&mut self, project: &openidea_plugin::host::Project, root: &str) -> Result<(), Error> {
+        let _task = host::begin_task("MyHope Sync: 扫描接口", false);
         let dirs = data::module_dirs(project)?;
         let default_module = data::project_name(root);
         let scan = data::scan_project(project, &dirs, &default_module)?;
@@ -188,8 +197,11 @@ impl MyHopeViews {
     }
 
     /// 以面板缓存状态（含 storage 偏好）渲染工具窗口。
-    fn render_panel(&mut self, ctx: &Invocation) -> Result<View, Error> {
-        self.ensure_scan(ctx)?;
+    ///
+    /// 这里**不做扫描**：扫描会读整个工程并做纯 wasm 解析，把它放进视图渲染调用会让
+    /// 单次调用超 CPU/fuel 预算崩溃。未扫描时渲染空态帧，由页面加载发 `ready` 消息触发
+    /// 扫描（[`ensure_scan`] 在 60s 任务预算内执行），完成后再刷新出数据帧。
+    fn render_panel(&mut self, _ctx: &Invocation) -> Result<View, Error> {
         let labels = self.labels();
         let boot = self.panel_boot_json()?;
         Ok(View::new(Body::Html(assets::panel_document(&boot, &labels, Self::theme()))))
@@ -210,11 +222,16 @@ impl MyHopeViews {
     }
 
     /// 面板初始数据：行、列定义、已持久化的列布局/项目选择、状态栏与文案。
+    ///
+    /// 未扫描（尚未触发/扫描进行中）时行集为空，状态栏按当前面板状态文案展示
+    /// （就绪/无工程/上次失败），页面随即发 `ready` 触发扫描。
     fn panel_boot_json(&self) -> Result<String, Error> {
         let labels = self.labels();
-        let scan = self.scan.as_ref().ok_or_else(|| Error::from("no scan yet"))?;
-        let rows = build_panel_rows(scan, self.endpoint_statuses());
-        let modules = scan.modules();
+        let rows = match self.scan.as_ref() {
+            Some(scan) => build_panel_rows(scan, self.endpoint_statuses()),
+            None => Vec::new(),
+        };
+        let modules = self.scan.as_ref().map(|s| s.modules()).unwrap_or_default();
         let boot = PanelBoot {
             rows: rows.iter().map(|r| RowPayload {
                 key: &r.key,
@@ -324,7 +341,21 @@ impl MyHopeViews {
 
     fn handle_panel(&mut self, message: ClientMessage, ctx: &Invocation) -> Result<(), Error> {
         match message {
-            ClientMessage::Ready => self.ensure_scan(ctx),
+            // 页面加载完成：未扫描则触发扫描（60s 任务预算），完成后刷出数据帧。
+            ClientMessage::Ready => {
+                match self.ensure_scan(ctx) {
+                    Ok(true) => host::refresh_view(PANEL_VIEW),
+                    Ok(false) => {} // 已有同工程扫描，无需刷新（避免循环）
+                    Err(e) => {
+                        let labels = self.labels();
+                        self.last_scan_error = Some(e.to_string());
+                        self.panel_status =
+                            i18n::Labels::format(labels.status_scan_failed, &[&e.to_string()]);
+                        host::refresh_view(PANEL_VIEW);
+                    }
+                }
+                Ok(())
+            }
             ClientMessage::State { state } => {
                 self.panel.snapshot = state;
                 let root = self.project_root.clone();
@@ -621,7 +652,8 @@ impl MyHopeViews {
         };
         let cursor_line = selection.start.line;
 
-        self.ensure_scan(ctx)?;
+        // 需要扫描数据才能定位光标所在方法；扫描在 60s 任务预算内执行。
+        let _ = self.ensure_scan(ctx)?;
         let Some(scan) = self.scan.as_ref() else {
             return Err(Error::from("尚未扫描工程，无法定位端点"));
         };
@@ -653,7 +685,7 @@ impl MyHopeViews {
     fn handle_search(&mut self, message: ClientMessage, ctx: &Invocation) -> Result<(), Error> {
         match message {
             ClientMessage::Search { query, case_sensitive, word_match, ignore_order, module_only } => {
-                self.ensure_scan(ctx)?;
+                let _ = self.ensure_scan(ctx)?;
                 let labels = self.labels();
                 let Some(scan) = self.scan.as_ref() else {
                     host::notify(NotificationLevel::Warning, "MyHope Sync", labels.no_project);
@@ -972,6 +1004,8 @@ public class UserController {
         let _host = mock_project();
         let mut views = MyHopeViews::default();
         let invocation = _host.invocation();
+        // render 不再触发扫描：先模拟页面「就绪」消息让 Ready 分支扫描，再断言数据帧。
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         let view = views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 100 }), &invocation).unwrap();
         let Body::Html(html) = view.body else { panic!("expected Html body") };
         assert!(html.contains("toolbar"));
@@ -1002,6 +1036,7 @@ public class UserController {
         let invocation = host.invocation();
         views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         // 先渲染触发扫描
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         assert!(views.scan.is_some());
         assert_eq!(views.scan.as_ref().unwrap().endpoint_count(), 2);
@@ -1022,6 +1057,7 @@ public class UserController {
         let host = mock_project();
         let mut views = MyHopeViews::default();
         let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         // 找第一个端点 key
         let scan = views.scan.as_ref().unwrap();
@@ -1037,6 +1073,7 @@ public class UserController {
         let host = mock_project();
         let mut views = MyHopeViews::default();
         let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         let scan = views.scan.as_ref().unwrap();
         let group = &scan.groups[0];
@@ -1052,6 +1089,7 @@ public class UserController {
         let host = mock_project();
         let mut views = MyHopeViews::default();
         let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         views.handle_search(
             ClientMessage::Search { query: "list".into(), case_sensitive: false, word_match: false, ignore_order: true, module_only: false },
@@ -1141,6 +1179,7 @@ public class UserController {
         });
         let mut views = MyHopeViews::default();
         let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         views.handle_panel(ClientMessage::CheckSync, &invocation).unwrap();
         // 服务端空快照 → 全部未同步，且面板已刷新
@@ -1168,6 +1207,7 @@ public class UserController {
         });
         let mut views = MyHopeViews::default();
         let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         views.handle_panel(ClientMessage::CheckSync, &invocation).unwrap();
         // 分支不存在 → 状态未填，弹错误通知
@@ -1212,6 +1252,7 @@ public class UserController {
         });
         let mut views = MyHopeViews::default();
         let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         // 取扫描出的第一个端点 key 勾选
         let scan = views.scan.as_ref().unwrap();
@@ -1233,6 +1274,7 @@ public class UserController {
         let host = mock_project_online();
         let mut views = MyHopeViews::default();
         let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         // 未勾选 → toast 提示，不调服务
         views.handle_panel(ClientMessage::SyncSelected, &invocation).unwrap();
@@ -1244,6 +1286,7 @@ public class UserController {
         let host = mock_project();
         let mut views = MyHopeViews::default();
         let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
         let scan = views.scan.as_ref().expect("scan populated");
         let rows = crate::views::panel::build_panel_rows(scan, &views.statuses);

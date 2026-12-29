@@ -467,6 +467,8 @@ pub const PANEL_JS: &str = r#"
   renderHeader();
   render();
   if (filterInput) filterInput.focus();
+  // 页面就绪：Rust 据此在后台任务里扫描（未扫描时刷新出数据帧）
+  post({ op: "ready" });
 })();
 "#;
 
