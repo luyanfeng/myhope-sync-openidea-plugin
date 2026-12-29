@@ -1,0 +1,48 @@
+# Tasks
+
+## 1. 脚手架与工具链
+
+- [ ] 1.1 安装 wasm32-wasip2 target：`rustup target add wasm32-wasip2`，验证 `rustup target list --installed` 含 wasip2
+- [ ] 1.2 安装 openidea-plugin 工具：`cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin`，验证 `openidea-plugin --version` 有输出
+- [ ] 1.3 生成骨架：`openidea-plugin new . --id com.myhope.sync`（或手动创建 plugin.toml/Cargo.toml/src/lib.rs），验证 `openidea-plugin build` 成功产生 dist/plugin.wasm
+- [ ] 1.4 配置 plugin.toml（id/name/engines/commands/views/settings/capabilities/keys），验证 `openidea-plugin check` 通过且权限清单符合预期
+- [ ] 1.5 `openidea-plugin link` 链接到 OpenIDEA 并加载，验证 hello 命令在「查找操作」中可运行
+
+## 2. 数据模型与协议层（纯逻辑，先于 UI 落地）
+
+- [ ] 2.1 移植 sync/model.rs：MyHopeRequest/Param/Header/Body/Auth/Variable/SnapshotItem/Workspace/Branch/OplogHead/Protection/PR/Binding/TokenInfo/OplogPushResult/SyncResult/generateEntityId（SHA-256 前 12 hex），serde snake_case 标注，验证 cargo test 编译通过
+- [ ] 2.2 移植 sync/client.rs：MyHopeClient 全部方法（bindMyHope/tokenInfo/listWorkspaces/createWorkspace/listBranches/createBranch/getSnapshot/getOplogHead/pushOplog/getProtectionByBranch/listPullRequests/createPullRequest），带 X-API-Token/X-MyHope-Instance-ID、query/body、409 解析、错误解释，接入 host::fetch + net.http:setting 授权，验证与真实服务端的只读连通性（tokenInfo）
+- [ ] 2.3 移植 sync/converter.rs：toMyHopeRequest（路径变量/query/form/header/Content-Type/body 模板/form body）、toSnapshotItems（模块目录层级）、buildOps（method+url 同 parent 集合匹配、collection 按 title、拓扑排序、request/collection 字段 diff、白名单不通删）、buildServerRequestIndexByParentTitle、isRequestContentEqual、sanitizeTitle，验证对照旧插件 BuildOpsSyncVerificationTest 断言单测通过
+- [ ] 2.4 移植 sync/service.rs：SyncService.syncToMyHope（绑定校验→工作空间→分支匹配/创建→items→getOplogHead 实时水位→getSnapshot→buildOps→分批 push≤500→OCC 409 重推≤3→成功计数）、autoPublishPr、绑定被顶掉处理，验证真实服务端只读集成测试（拉快照+run buildOps 断言，不 push）通过
+
+## 3. Java Controller 解析（最大重写）
+
+- [ ] 3.1 实现 spring/parser.rs：识别类级 @RestController/@Controller（含内部类）、类级 @RequestMapping 路径与 @Api 标签、方法级 6 种映射注解、路径数组/方法数组笛卡尔积、buildFullPath、参数注解解析、consumes 数组、@ApiOperation/@Operation 描述，验证对照旧插件 fixture 单测通过
+- [ ] 3.2 实现 spring/java_type.rs：跨文件类型字段展开（按 import/包名定位类型文件）、枚举/集合/Map/数组/JDK 值类型判定、继承字段、MediaType 等常量引用、resolveBodyJsonSkeleton/Template（深度 4）、resolveComplexObjectFieldNames（深度 3 点号表示法），验证各类型场景单测与旧插件输出一致
+
+## 4. 命令、设置与右键动作
+
+- [ ] 4.1 设置：settings.schema.json（serverUrl/语言/日志级别/分支名/创建子目录/目标集合/autoPR/PR 目标分支）+ secrets（api-token）+ locales（中英文），验证设置页可见、项目覆盖读取正确、secret 写入钥匙串并用于请求
+- [ ] 4.2 绑定与持久化：settings.rs 实现 instanceId（mh_）、用户标识（idea_）、绑定回写分层、按项目 root hash 前缀的 storage 隔离（扫描缓存/列设置/搜索历史/选中的项目），验证重启恢复与跨项目隔离
+- [ ] 4.3 命令分发：command.rs 实现 search/sync/refresh/check/export/copy 命令 + plugin.toml 注册 + Ctrl+\\ 快捷键，验证命令可被查找操作与快捷键触发
+- [ ] 4.4 右键 Copy 动作：editor.context 菜单 + 命令实现 Copy Full URL/Path/cURL/toJSON（光标定位 Spring 方法、resolvePort 读 application.yml/yaml/properties），验证右键菜单可用性与输出与旧插件一致
+
+## 5. 工具窗口 UI（html body）
+
+- [ ] 5.1 web/panel.html/css/js：表格渲染（冻结序号+复选框列、两行圆角标签单元格、状态底色、列显隐/列宽拖拽/列宽持久化回填、排序指示），数据经 openidea message 与 Rust 交互，验证视觉与旧插件对照一致
+- [ ] 5.2 view/provider.rs：view-provider 导出，render 返回 html（状态栏/工具条/过滤框/统计/项目按钮/列设置弹层），handle 处理 ViewEvent（button/filter/cell edit/select/sort/scroll page），验证刷新→渲染→勾选→同步全链路可用
+- [ ] 5.3 目标选择对话框（TargetPicker 移植为视图内选择：工作空间/分支/目标集合）、CSV 导出（UTF-8 BOM+转义）、复制选中单元格 Ctrl+C、同步/刷新/检查动作接入服务，验证各动作行为与旧插件一致
+
+## 6. 自绘全局搜索
+
+- [ ] 6.1 web/search.html/css/js + view/provider.rs：搜索视图（输入框、选项区：仅限模块/区分大小写/拆词/忽略词序、结果分页 300/批+加载更多、命中高亮、历史回溯 Alt+A）、防抖用 host::schedule + 后台重解析过滤，验证 Ctrl+\\ 呼出、拆词 AND、历史回溯、回车/双击跳转源码（host::open_location）
+
+## 7. 事件、收尾与集成验收
+
+- [ ] 7.1 事件与激活：file-saved/files-changed 订阅（subscribe_paths 限 java/yml）、触发重扫/状态刷新提示，验证保存 Java 文件后视图有响应
+- [ ] 7.2 全局集成验收：openidea-plugin build + 文档（README、AGENTS.md、.knowledge 前端说明按项目规范），对照旧插件逐功能走查清单（扫描/搜索/右键/设置/同步/OCC/PR/缓存/列持久化/i18n），验证全部验收项通过
+
+## Workflow follow-up
+
+- 走查代码并修复问题清单（分级列出真实问题/设计使然/可能风险）。
+- 用户确认验收通过后 `openspec archive` 归档本 change，并验证归档结果。
