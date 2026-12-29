@@ -2,7 +2,7 @@
 
 ## 1. 脚手架与工具链
 
-- [ ] 1.1 安装 wasm32-wasip2 target：`rustup target add wasm32-wasip2`，验证 `rustup target list --installed` 含 wasip2
+- [x] 1.1 安装 wasm32-wasip2 target：`rustup target add wasm32-wasip2`，验证 `rustup target list --installed` 含 wasip2
 - [ ] 1.2 安装 openidea-plugin 工具：`cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin`，验证 `openidea-plugin --version` 有输出
 - [ ] 1.3 生成骨架：`openidea-plugin new . --id com.myhope.sync`（或手动创建 plugin.toml/Cargo.toml/src/lib.rs），验证 `openidea-plugin build` 成功产生 dist/plugin.wasm
 - [ ] 1.4 配置 plugin.toml（id/name/engines/commands/views/settings/capabilities/keys），验证 `openidea-plugin check` 通过且权限清单符合预期
@@ -10,9 +10,9 @@
 
 ## 2. 数据模型与协议层（纯逻辑，先于 UI 落地）
 
-- [ ] 2.1 移植 sync/model.rs：MyHopeRequest/Param/Header/Body/Auth/Variable/SnapshotItem/Workspace/Branch/OplogHead/Protection/PR/Binding/TokenInfo/OplogPushResult/SyncResult/generateEntityId（SHA-256 前 12 hex），serde snake_case 标注，验证 cargo test 编译通过
-- [ ] 2.2 移植 sync/client.rs：MyHopeClient 全部方法（bindMyHope/tokenInfo/listWorkspaces/createWorkspace/listBranches/createBranch/getSnapshot/getOplogHead/pushOplog/getProtectionByBranch/listPullRequests/createPullRequest），带 X-API-Token/X-MyHope-Instance-ID、query/body、409 解析、错误解释，接入 host::fetch + net.http:setting 授权，验证与真实服务端的只读连通性（tokenInfo）
-- [ ] 2.3 移植 sync/converter.rs：toMyHopeRequest（路径变量/query/form/header/Content-Type/body 模板/form body）、toSnapshotItems（模块目录层级）、buildOps（method+url 同 parent 集合匹配、collection 按 title、拓扑排序、request/collection 字段 diff、白名单不通删）、buildServerRequestIndexByParentTitle、isRequestContentEqual、sanitizeTitle，验证对照旧插件 BuildOpsSyncVerificationTest 断言单测通过
+- [x] 2.1 移植 sync/model.rs：MyHopeRequest/Param/Header/Body/Auth/Variable/SnapshotItem/Workspace/Branch/OplogHead/Protection/PR/Binding/TokenInfo/OplogPushResult/SyncResult/generateEntityId（SHA-256 前 12 hex），serde snake_case 标注，验证 cargo test 编译通过
+- [x] 2.2 移植 sync/client.rs：MyHopeClient 全部方法（bindMyHope/tokenInfo/listWorkspaces/createWorkspace/listBranches/createBranch/getSnapshot/getOplogHead/pushOplog/getProtectionByBranch/listPullRequests/createPullRequest），带 X-API-Token/X-MyHope-Instance-ID、query/body、409 解析、错误解释，接入 host::fetch + net.http:setting 授权 —— 实现完成 + 注入式传输 mock 单测全过；真实服务端只读连通（tokenInfo）待 MyHope 服务端凭据确认后验证
+- [x] 2.3 移植 sync/converter.rs：toMyHopeRequest（路径变量/query/form/header/Content-Type/body 模板/form body）、toSnapshotItems（模块目录层级）、buildOps（method+url 同 parent 集合匹配、collection 按 title、拓扑排序、request/collection 字段 diff、白名单不通删）、buildServerRequestIndexByParentTitle、isRequestContentEqual、sanitizeTitle，验证对照旧插件 BuildOpsSyncVerificationTest 断言单测通过
 - [ ] 2.4 移植 sync/service.rs：SyncService.syncToMyHope（绑定校验→工作空间→分支匹配/创建→items→getOplogHead 实时水位→getSnapshot→buildOps→分批 push≤500→OCC 409 重推≤3→成功计数）、autoPublishPr、绑定被顶掉处理，验证真实服务端只读集成测试（拉快照+run buildOps 断言，不 push）通过
 
 ## 3. Java Controller 解析（最大重写）

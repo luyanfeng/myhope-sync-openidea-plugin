@@ -1,0 +1,111 @@
+id = "com.myhope.sync"
+name = "MyHope Sync"
+version = "0.1.0"
+description = "Scan Spring Boot (Java) controllers and sync their REST endpoints to a MyHope Server branch snapshot."
+authors = []
+engines.openidea = "^1.27"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*", "on-view:myhope-panel", "on-view:myhope-search"]
+
+# 界面语言随用户设置（i18n 走 locales/），flags 保持精简。
+
+[capabilities]
+required = ["project.read", "editor.read", "storage", "events"]
+optional = [
+  "clipboard",
+  "net.http:setting:serverUrl",
+  "net:setting:serverUrl",
+  "secrets",
+]
+
+[capabilities.reasons]
+"clipboard" = "Copy endpoint URLs, paths, cURL commands and JSON templates to the system clipboard from the editor context menu and the endpoint table."
+"net.http:setting:serverUrl" = "Talk to your MyHope Server instance at the address in Settings (plain HTTP)."
+"net:setting:serverUrl" = "Talk to your MyHope Server instance at the address in Settings (HTTPS)."
+"secrets" = "Keep your MyHope API token in the system keychain; it is never shown as plain text."
+
+[[contributes.secrets]]
+name = "api-token"
+label = "MyHope API Token"
+description = "The `api-tok_...` token issued by the MyHope instance owner."
+
+# ---- Settings ----
+[contributes.settings]
+schema = "settings.schema.json"
+
+# ---- Commands ----
+[[contributes.commands]]
+id = "open-panel"
+title = "MyHope Sync: Open Tool Window"
+category = "MyHope Sync"
+
+[[contributes.commands]]
+id = "global-search"
+title = "MyHope Sync: Search Endpoints"
+category = "MyHope Sync"
+
+[[contributes.commands]]
+id = "copy-full-url"
+title = "MyHope Sync: Copy Full URL"
+category = "MyHope Sync"
+
+[[contributes.commands]]
+id = "copy-path"
+title = "MyHope Sync: Copy Path Only"
+category = "MyHope Sync"
+
+[[contributes.commands]]
+id = "copy-curl"
+title = "MyHope Sync: Copy as cURL"
+category = "MyHope Sync"
+
+[[contributes.commands]]
+id = "copy-to-json"
+title = "MyHope Sync: Copy to JSON"
+category = "MyHope Sync"
+
+# ---- Keymaps ----
+[[contributes.keymaps]]
+command = "global-search"
+key = "Ctrl+\\"
+mac = "Ctrl+\\"
+
+# ---- Editor context menu ----
+[[contributes.menus]]
+menu = "editor.context"
+command = "copy-full-url"
+submenu = "MyHope Plugin"
+when = "resourceExtname == .java"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "copy-path"
+submenu = "MyHope Plugin"
+when = "resourceExtname == .java"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "copy-curl"
+submenu = "MyHope Plugin"
+when = "resourceExtname == .java"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "copy-to-json"
+submenu = "MyHope Plugin"
+when = "resourceExtname == .java"
+
+# ---- Tool windows ----
+# 主工具窗口：html body 呈现接口表格（与旧 IntelliJ 插件视觉一致）
+[[contributes.views]]
+id = "myhope-panel"
+title = "MyHope Sync"
+icon = "plugin"
+location = "right"
+
+# 自绘全局搜索视图（Ctrl+\ 呼出后聚焦）
+[[contributes.views]]
+id = "myhope-search"
+title = "MyHope Sync: Search"
+icon = "search"
+location = "bottom"
