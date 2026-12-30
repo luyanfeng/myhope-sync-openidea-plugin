@@ -25,6 +25,9 @@ body {
 .col { display: flex; align-items: center; gap: 6px; padding: 5px 14px; cursor: pointer;
   border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }
 .col .gap { flex: 0 0 auto; }
+.col .arr { flex: 0 0 auto; width: 14px; text-align: center; color: var(--openidea-fg-muted, #656d76);
+  font-size: 10px; user-select: none; line-height: 14px; }
+.col .arr.tog { cursor: pointer; }
 .col .ico { flex: 0 0 auto; width: 14px; height: 14px; opacity: .55; }
 .col .name { overflow: hidden; text-overflow: ellipsis; }
 .col.root { font-style: italic; }
@@ -127,39 +130,73 @@ button:disabled { opacity: .5; cursor: default; }
     return g;
   }
 
-  function render(initialId) {
-    listEl.textContent = "";
-    // 根级项（id=""，对应 TargetPickerDialog 虚拟根）
-    var root = el("div", "col root");
-    root.dataset.id = "";
-    root.appendChild(gap(0));
-    root.appendChild(el("span", "ico", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 3.5h13M8 3.5V13"/></svg>'));
-    root.appendChild(el("span", "name", L.target_root || "Root"));
-    listEl.appendChild(root);
+  // ---- 集合树：由扁平 collections（indent 表示层级，深度优先）重建树形结构 ----
+  var treeRoot = null; // {id,title,path,expanded,children}
 
-    function row(c) {
-      var r = el("div", "col");
-      r.dataset.id = c.id;
-      r.appendChild(gap(c.indent));
-      r.appendChild(el("span", null, svg()));
-      r.appendChild(el("span", "name", esc(c.title)));
-      r.addEventListener("click", function () { select(r, c.id); });
-      return r;
-    }
-    collections.forEach(function (c) { listEl.appendChild(row(c)); });
-
-    // 恢复已保存目标；不存在则回落根级
-    var targetRow = null;
-    if (initialId) {
-      for (var i = 0; i < listEl.children.length; i++) {
-        if (listEl.children[i].dataset.id === initialId) { targetRow = listEl.children[i]; break; }
+  function buildTree() {
+    var nodes = collections.map(function (c) {
+      return { id: c.id, title: c.title, path: c.path, expanded: false, children: [] };
+    });
+    var roots = [];
+    for (var i = 0; i < collections.length; i++) {
+      var parentIdx = -1;
+      for (var j = i - 1; j >= 0; j--) {
+        if (collections[j].indent === collections[i].indent - 1) { parentIdx = j; break; }
       }
+      if (parentIdx < 0) { roots.push(nodes[i]); }
+      else { nodes[parentIdx].children.push(nodes[i]); }
     }
-    select(targetRow || root, targetRow ? initialId : "");
+    // 虚拟根（可选中同步到根级）：默认展开第一层，集合默认折叠
+    treeRoot = { id: "", title: "", path: "", expanded: true, children: roots };
+  }
+
+  /** 从根往下找 id；找到时沿途展开祖先链（用于恢复已保存目标可见）。 */
+  function reveal(node, id) {
+    if (node.id === id) return true;
+    for (var k = 0; k < node.children.length; k++) {
+      if (reveal(node.children[k], id)) { node.expanded = true; return true; }
+    }
+    return false;
+  }
+
+  /** 递归渲染：只有 expanded 的节点才继续渲染其 children。 */
+  function renderInto(parentEl, node, depth) {
+    var r = el("div", "col" + (node.id === "" ? " root" : ""));
+    r.dataset.id = node.id;
+    r.appendChild(gap(depth));
+    var hasKids = node.children.length > 0;
+    var arr = el("span", "arr" + (hasKids ? " tog" : ""), hasKids ? (node.expanded ? "▼" : "▶") : "");
+    if (hasKids) {
+      arr.addEventListener("click", function () {
+        node.expanded = !node.expanded;
+        renderSel(chosenId);
+      });
+    }
+    r.appendChild(arr);
+    r.appendChild(el("span", "ico",
+      node.id === "" ? '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 3.5h13M8 3.5V13"/></svg>' : svg()));
+    r.appendChild(el("span", "name", node.id === "" ? (L.target_root || "Root") : esc(node.title)));
+    r.addEventListener("click", function () { select(r, node.id); });
+    parentEl.appendChild(r);
+    if (hasKids && node.expanded) {
+      node.children.forEach(function (kid) { renderInto(parentEl, kid, depth + 1); });
+    }
+  }
+
+  function renderSel(preferId) {
+    listEl.textContent = "";
+    renderInto(listEl, treeRoot, 0);
+    // 恢复选中：偏好 id 存在则选中它，否则根级
+    var rows = listEl.querySelectorAll(".col");
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if ((preferId || "") && rows[i].dataset.id === preferId) { target = rows[i]; break; }
+    }
+    select(target || rows[0] || null, target ? preferId : "");
   }
 
   function select(rowEl, id) {
-    chosenId = id;
+    chosenId = id || "";
     var rows = listEl.querySelectorAll(".col");
     Array.prototype.forEach.call(rows, function (r) { r.classList.toggle("selected", r === rowEl); });
     updatePath();
@@ -181,6 +218,13 @@ button:disabled { opacity: .5; cursor: default; }
     document.getElementById("shell").classList.add("syncing");
   }
 
+  // 关闭本浮层（对齐搜索弹窗）：popup 页由宿主注入 `openidea.dialog.close()`（API 1.18）。
+  function closeDialog() {
+    try {
+      if (window.openidea && openidea.dialog && openidea.dialog.close) openidea.dialog.close();
+    } catch (e) {}
+  }
+
   document.getElementById("btn-ok").addEventListener("click", function () {
     if (this.disabled) return;
     post({ op: "sync-target-chosen", selectedId: chosenId, createSubDirectory: subDirEl.checked });
@@ -190,7 +234,9 @@ button:disabled { opacity: .5; cursor: default; }
     document.getElementById("shell").classList.add("syncing");
   });
   document.getElementById("btn-cancel").addEventListener("click", function () {
+    // 取消：通知 Rust 清理待同步状态，并关闭浮层（对齐旧插件 TargetPickerDialog 取消）
     post({ op: "sync-target-cancel" });
+    closeDialog();
   });
 
   if (window.openidea && openidea.onMessage) {
@@ -202,7 +248,10 @@ button:disabled { opacity: .5; cursor: default; }
           renderMeta(msg.workspaceName, msg.branchName, msg.labels);
           collections = msg.collections || [];
           subDirEl.checked = !!msg.createSubDir;
-          render(msg.savedTargetId || "");
+          buildTree();
+          var savedId = msg.savedTargetId || "";
+          if (savedId && reveal(treeRoot, savedId)) { chosenId = savedId; }
+          renderSel(chosenId);
           document.getElementById("btn-ok").disabled = false;
           return;
         }
