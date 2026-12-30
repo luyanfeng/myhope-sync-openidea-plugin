@@ -91,6 +91,13 @@ body {
   var selected = -1;
 
   function post(msg) { try { window.openidea.postMessage(JSON.stringify(msg)); } catch (e) {} }
+  // 关闭本浮层（Search Everywhere 式：跳转打开源码后自动消失；Esc 直接关闭）。
+  // popup 页由宿主注入 `openidea.dialog.close()`（API 1.18）；非浮层环境无此对象则忽略。
+  function closeDialog() {
+    try {
+      if (window.openidea && openidea.dialog && openidea.dialog.close) openidea.dialog.close();
+    } catch (e) {}
+  }
   function el(tag, cls, html) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -158,7 +165,10 @@ body {
       row.addEventListener("click", function () {
         selectIndex(Array.prototype.indexOf.call(listEl.children, row));
       });
-      row.addEventListener("dblclick", function () { post({ op: "activate", key: h.key }); });
+      row.addEventListener("dblclick", function () {
+        post({ op: "activate", key: h.key });
+        closeDialog();
+      });
       listEl.appendChild(row);
     });
   }
@@ -186,7 +196,15 @@ body {
       var rows = visibleHits();
       if (!rows.length) return;
       var target = rows[selected >= 0 ? selected : 0];
-      if (target) post({ op: "activate", key: target.dataset.key });
+      if (target) {
+        post({ op: "activate", key: target.dataset.key });
+        closeDialog();
+      }
+      return;
+    }
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeDialog();
       return;
     }
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
