@@ -5,7 +5,7 @@ description = "Scan Spring Boot (Java) controllers and sync their REST endpoints
 authors = []
 engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
-activation = ["on-command:*", "on-language:java", "on-view:myhope-panel", "on-view:myhope-settings"]
+activation = ["on-command:*", "on-language:java", "on-view:myhope-panel", "on-view:myhope-settings-dialog"]
 
 # 界面语言随用户设置（i18n 走 locales/），flags 保持精简。
 # on-language:java：编辑器右键的 MyHope 复制菜单在打开 Java 文件时即注册（对齐旧插件 CopyEndpointUrlGroup）。
@@ -161,7 +161,7 @@ width = 780
 height = 340
 popup = true
 
-# 同步目标选择浮层（对齐旧插件 TargetPickerDialog：工作空间/分支回显 +
+# 自绘同步目标选择弹窗（对齐旧插件 TargetPickerDialog：工作空间/分支回显 +
 # 集合树选目标 + 「以项目名生成子目录」复选框；web/target.html 静态页，
 # Rust 端 boot 下发集合层级，确定后回传目标集合与子目录开关）。
 [[contributes.dialogs]]
@@ -172,9 +172,13 @@ width = 520
 height = 420
 popup = true
 
-# 自绘设置面板（复刻旧插件设置页：服务器配置/同步目标/自动PR/语言/日志）
-# 不带图标：作为主面板的设置页呈现，不显得像独立插件。
-[[contributes.views]]
-id = "myhope-settings"
+# 自绘设置弹窗（复刻旧插件设置页：服务器配置/同步目标/自动PR/语言/日志）。
+# 用 dialog 而非 view：不占右侧 dock、不产生第二个工具图标（旧插件设置是模态对话框）。
+# 静态页 web/settings.html，Rust 端 boot 下发文案与表单状态。
+[[contributes.dialogs]]
+id = "myhope-settings-dialog"
 title = "MyHope Sync: Settings"
-location = "right"
+web = "web/settings.html"
+width = 680
+height = 580
+popup = true

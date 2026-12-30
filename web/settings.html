@@ -1,0 +1,302 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MyHope Sync: Settings</title>
+<style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; }
+body {
+  font-family: var(--openidea-font-ui, system-ui, "Segoe UI", sans-serif);
+  font-size: var(--openidea-font-size, 13px);
+  color: var(--openidea-fg, #1f2328);
+  background: var(--openidea-bg, #ffffff);
+}
+.pad { padding: 10px 16px 16px; }
+.group { margin: 14px 0 4px; }
+.group > .hdr {
+  font-weight: 600; color: var(--openidea-fg, #1f2328);
+  border-bottom: 1px solid var(--openidea-border, #dfe1e5);
+  padding-bottom: 4px; margin-bottom: 8px;
+}
+.row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.row > label.lbl {
+  flex: 0 0 130px; text-align: right; color: var(--openidea-fg-muted, #57606a);
+}
+.row > .ctl { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+input[type="text"], input[type="password"], select {
+  font: inherit; color: var(--openidea-fg, #1f2328);
+  background: var(--openidea-bg-input, #ffffff);
+  border: 1px solid var(--openidea-border, #d1d5da); border-radius: 4px;
+  padding: 4px 8px; width: 100%; min-width: 0;
+}
+input[readonly] { background: var(--openidea-bg-elevated, #f6f7f8); }
+select { max-width: 100%; }
+button {
+  font: inherit; color: var(--openidea-fg, #1f2328);
+  background: var(--openidea-bg-elevated, #f6f7f8);
+  border: 1px solid var(--openidea-border, #d1d5da);
+  border-radius: 4px; padding: 4px 10px; cursor: pointer; white-space: nowrap;
+}
+button:hover { background: var(--openidea-bg-hover, #eef0f2); }
+button.primary { background: var(--openidea-accent, #0969da); color: var(--openidea-fg-on-accent, #fff); border-color: transparent; }
+button:disabled { opacity: .5; cursor: default; }
+.comment { color: var(--openidea-fg-muted, #6e7781); font-size: 12px; margin: 2px 0 6px 140px; }
+.inline-check { display: inline-flex; align-items: center; gap: 6px; }
+.status { font-size: 12px; }
+.status.ok { color: var(--openidea-success, #1a7f37); }
+.status.err { color: var(--openidea-error, #cf222e); }
+.status.busy { color: var(--openidea-fg-muted, #6e7781); }
+.footer {
+  position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 8px;
+  padding: 10px 16px; border-top: 1px solid var(--openidea-border, #dfe1e5);
+  background: var(--openidea-bg, #ffffff);
+}
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="pad">
+  <div class="group">
+    <div class="hdr" data-i18n="settings_group_server"></div>
+    <div class="row">
+      <label class="lbl" for="server-url" data-i18n="settings_server_url"></label>
+      <div class="ctl"><input type="text" id="server-url" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="row">
+      <label class="lbl" for="api-token" data-i18n="settings_api_token"></label>
+      <div class="ctl"><input type="password" id="api-token" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="row">
+      <label class="lbl" for="instance-id" data-i18n="settings_instance_id"></label>
+      <div class="ctl"><input type="text" id="instance-id" readonly></div>
+    </div>
+    <div class="row">
+      <label class="lbl"></label>
+      <div class="ctl"><label class="inline-check"><input type="checkbox" id="show-tokens"> <span data-i18n="settings_show_tokens"></span></label></div>
+    </div>
+    <div class="comment" data-i18n="settings_show_tokens_comment"></div>
+    <div class="row">
+      <label class="lbl"></label>
+      <div class="ctl">
+        <label class="inline-check"><input type="checkbox" id="sync-to-global"> <span data-i18n="settings_sync_to_global"></span></label>
+        <button id="verify-btn" data-i18n="settings_verify"></button>
+        <span id="verify-status" class="status"></span>
+      </div>
+    </div>
+    <div class="comment" data-i18n="settings_sync_to_global_comment"></div>
+  </div>
+
+  <div class="group">
+    <div class="hdr" data-i18n="settings_group_target"></div>
+    <div class="row">
+      <label class="lbl" for="workspace" data-i18n="settings_workspace"></label>
+      <div class="ctl"><select id="workspace"></select><button id="create-ws" data-i18n="settings_create_workspace"></button></div>
+    </div>
+    <div class="row">
+      <label class="lbl" for="branch" data-i18n="settings_branch"></label>
+      <div class="ctl"><select id="branch"></select><button id="create-br" data-i18n="settings_create_branch"></button></div>
+    </div>
+    <div class="comment" data-i18n="settings_target_comment"></div>
+  </div>
+
+  <div class="group">
+    <div class="hdr" data-i18n="settings_group_pr"></div>
+    <div class="row">
+      <label class="lbl"></label>
+      <div class="ctl"><label class="inline-check"><input type="checkbox" id="auto-publish-pr"> <span data-i18n="settings_auto_publish_pr"></span></label></div>
+    </div>
+    <div class="comment" data-i18n="settings_auto_publish_pr_comment"></div>
+    <div class="row">
+      <label class="lbl" for="pr-target-branch" data-i18n="settings_pr_target_branch"></label>
+      <div class="ctl"><select id="pr-target-branch" disabled></select></div>
+    </div>
+    <div class="comment" data-i18n="settings_pr_comment"></div>
+  </div>
+
+  <div class="group">
+    <div class="hdr" data-i18n="settings_group_language"></div>
+    <div class="row">
+      <label class="lbl" for="language" data-i18n="settings_language"></label>
+      <div class="ctl"><select id="language">
+        <option value="" data-i18n="settings_use_global_default"></option>
+        <option value="en">English</option>
+        <option value="zh">中文</option>
+      </select></div>
+    </div>
+    <div class="comment" data-i18n="settings_language_comment"></div>
+  </div>
+
+  <div class="group">
+    <div class="hdr" data-i18n="settings_group_logging"></div>
+    <div class="row">
+      <label class="lbl" for="log-level" data-i18n="settings_log_level"></label>
+      <div class="ctl"><select id="log-level">
+        <option value="" data-i18n="settings_use_global_default"></option>
+        <option value="DEBUG">DEBUG</option>
+        <option value="INFO">INFO</option>
+        <option value="WARN">WARN</option>
+        <option value="ERROR">ERROR</option>
+      </select></div>
+    </div>
+    <div class="comment" data-i18n="settings_logging_comment"></div>
+    <div class="row">
+      <label class="lbl"></label>
+      <div class="ctl"><label class="inline-check"><input type="checkbox" id="sub-dir"> <span data-i18n="settings_subdir"></span></label></div>
+    </div>
+    <div class="comment" data-i18n="settings_subdir_comment"></div>
+  </div>
+
+  <div class="group">
+    <div class="hdr" data-i18n="settings_group_note"></div>
+    <div class="comment" style="margin-left:0" data-i18n="settings_note"></div>
+  </div>
+</div>
+<div class="footer">
+  <button id="apply-btn" class="primary" data-i18n="settings_apply"></button>
+  <button id="cancel-btn" data-i18n="settings_cancel"></button>
+</div>
+<script>
+(function () {
+  "use strict";
+  var boot = {};
+  var $ = function (id) { return document.getElementById(id); };
+  function post(msg) { if (window.openidea && window.openidea.postMessage) window.openidea.postMessage(JSON.stringify(msg)); }
+  function closeDialog() {
+    try {
+      if (window.openidea && openidea.dialog && openidea.dialog.close) openidea.dialog.close();
+    } catch (e) {}
+  }
+  // 设置弹窗是包内静态页：文案由 Rust 端 settings-boot 消息下发（对齐搜索弹窗 boot 模式）。
+  function applyI18n(labels) {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-i18n]"), function (el) {
+      var key = el.getAttribute("data-i18n");
+      var text = labels && labels[key];
+      if (text != null) el.textContent = text;
+    });
+  }
+
+  function tokenLabel() {
+    var s = $("api-token").value.trim();
+    if (s.length) return s;
+    return $("api-token").dataset.stored === "1" ? boot.tokenStored : boot.tokenEmpty;
+  }
+  function toggleTokens() {
+    var inp = $("api-token");
+    inp.type = $("show-tokens").checked ? "text" : "password";
+  }
+  function applyVerifyState(kind, text) {
+    var el = $("verify-status");
+    el.className = "status " + (kind || "");
+    el.textContent = text || "";
+  }
+  function collect() {
+    var languageSel = $("language");
+    var logSel = $("log-level");
+    return {
+      serverUrl: $("server-url").value.trim(),
+      apiToken: $("api-token").value,
+      language: languageSel.value,
+      logLevel: logSel.value,
+      workspaceId: $("workspace").value,
+      branchId: $("branch").value,
+      branchName: $("branch").selectedOptions[0] ? $("branch").selectedOptions[0].textContent : "",
+      autoPublishPr: $("auto-publish-pr").checked,
+      prTargetBranchId: $("pr-target-branch").value,
+      createSubDirectory: $("sub-dir").checked,
+      syncToGlobal: $("sync-to-global").checked
+    };
+  }
+  function fillSelect(sel, items, keepValue) {
+    var keep = keepValue || sel.value;
+    sel.innerHTML = "";
+    items.forEach(function (it) {
+      var o = document.createElement("option");
+      o.value = it.id;
+      o.textContent = it.name;
+      sel.appendChild(o);
+    });
+    if (keep && items.some(function (it) { return it.id === keep; })) sel.value = keep;
+  }
+
+  $("show-tokens").addEventListener("change", toggleTokens);
+  $("verify-btn").addEventListener("click", function () {
+    var d = collect();
+    if (!d.serverUrl) { applyVerifyState("err", boot.verifyEnterUrl); return; }
+    if (!d.apiToken && $("api-token").dataset.stored !== "1") { applyVerifyState("err", boot.verifyEnterToken); return; }
+    applyVerifyState("busy", boot.verifying);
+    $("verify-btn").disabled = true;
+    post({ op: "settings-verify", serverUrl: d.serverUrl, apiToken: d.apiToken, syncToGlobal: d.syncToGlobal });
+  });
+  $("apply-btn").addEventListener("click", function () {
+    var payload = collect();
+    payload.op = "settings-save";
+    post(payload);
+  });
+  $("cancel-btn").addEventListener("click", function () { post({ op: "settings-reload" }); closeDialog(); });
+  $("create-ws").addEventListener("click", function () {
+    var name = prompt(boot.workspaceName);
+    if (name && name.trim()) post({ op: "settings-create-workspace", name: name.trim() });
+  });
+  $("create-br").addEventListener("click", function () {
+    var name = prompt(boot.branchName);
+    if (name && name.trim()) post({ op: "settings-create-branch", name: name.trim() });
+  });
+  $("auto-publish-pr").addEventListener("change", function () {
+    $("pr-target-branch").disabled = !$("auto-publish-pr").checked;
+  });
+
+  if (window.openidea && openidea.onMessage) {
+    openidea.onMessage(function (raw) {
+      var m;
+      try { m = typeof raw === "string" ? JSON.parse(raw) : raw; } catch (e) { return; }
+      if (!m || !m.op) return;
+      if (m.op === "settings-boot") {
+        boot = m.boot || {};
+        applyI18n(m.labels || {});
+        return;
+      }
+      if (m.op === "settings-state") {
+        var s = m.state || {};
+        $("server-url").value = s.serverUrl || "";
+        $("api-token").value = "";
+        $("api-token").type = "password";
+        $("api-token").dataset.stored = s.hasToken ? "1" : "0";
+        $("api-token").placeholder = s.hasToken ? boot.tokenStored : boot.tokenEmpty;
+        $("instance-id").value = s.instanceId || "";
+        $("language").value = s.language || "";
+        $("log-level").value = s.logLevel || "";
+        $("auto-publish-pr").checked = !!s.autoPublishPr;
+        $("pr-target-branch").disabled = !s.autoPublishPr;
+        $("sub-dir").checked = s.createSubDirectory !== false;
+        if (typeof s.prTargetBranchId === "string") {
+          var has = Array.prototype.some.call($("pr-target-branch").options, function (o) { return o.value === s.prTargetBranchId; });
+          if (!has && s.prTargetBranchId) {
+            var o = document.createElement("option");
+            o.value = s.prTargetBranchId; o.textContent = s.prTargetBranchId;
+            $("pr-target-branch").appendChild(o);
+          }
+          $("pr-target-branch").value = s.prTargetBranchId || "";
+        }
+      } else if (m.op === "settings-targets") {
+        fillSelect($("workspace"), m.workspaces || [], m.workspaceId);
+        fillSelect($("branch"), m.branches || [], m.branchId);
+        fillSelect($("pr-target-branch"), m.branches || [], m.prTargetBranchId);
+      } else if (m.op === "settings-verify-result") {
+        $("verify-btn").disabled = false;
+        applyVerifyState(m.ok ? "ok" : "err", m.text || "");
+      } else if (m.op === "settings-saved") {
+        applyVerifyState("ok", m.text || "");
+      } else if (m.op === "settings-error") {
+        $("verify-btn").disabled = false;
+        applyVerifyState("err", m.text || "");
+      }
+    });
+  }
+
+  post({ op: "settings-ready" });
+})();
+</script>
+</body>
+</html>

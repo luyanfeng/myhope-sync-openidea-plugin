@@ -42,7 +42,7 @@ body {
 .options label.disabled { opacity: .45; pointer-events: none; }
 #list { flex: 1 1 auto; overflow: auto; padding: 4px 0; }
 .hit { padding: 6px 14px; cursor: pointer; border-left: 2px solid transparent; }
-.hit .l1 { line-height: 20px; }
+.hit .l1 { line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hit .l2 { font-size: 11px; color: var(--openidea-fg-muted, #656d76); }
 .hit mark { background: #fff59d; color: #000; border-radius: 2px; }
 [data-theme="dark"] .hit mark { background: #8a7d00; color: #fff; }

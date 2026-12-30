@@ -46,8 +46,8 @@ pub const PANEL_VIEW: &str = "myhope-panel";
 pub const SEARCH_VIEW: &str = "myhope-search-dialog";
 /// 同步目标选择弹窗的 dialog id（对齐旧插件 TargetPickerDialog）。
 pub const TARGET_VIEW: &str = "myhope-target-dialog";
-/// 设置面板的 view id（复刻旧插件 ProjectAppSettingsConfigurable 的自绘设置页）。
-pub const SETTINGS_VIEW: &str = "myhope-settings";
+/// 设置弹窗的 dialog id（复刻旧插件 ProjectAppSettingsConfigurable 的自绘设置页）。
+pub const SETTINGS_VIEW: &str = "myhope-settings-dialog";
 
 /// 工具窗口初始状态文案与其状态。
 #[derive(Debug)]
@@ -218,25 +218,8 @@ impl MyHopeViews {
         Ok(View::new(Body::Html(assets::panel_document(&boot, &labels, Self::theme()))))
     }
 
-    /// 渲染设置面板（自绘表单，复刻旧插件设置页布局）。数据由页面 `settings-ready`
-    /// 消息回推；此帧只带静态文案，避免在渲染调用里读配置/发网络请求。
-    fn render_settings(&self) -> Result<View, Error> {
-        let labels = self.labels();
-        let boot = serde_json::to_string(&SettingsBootLabels {
-            token_stored: labels.settings_token_stored,
-            token_empty: labels.settings_token_empty,
-            verify_enter_url: labels.settings_verify_enter_url,
-            verify_enter_token: labels.settings_verify_enter_token,
-            verifying: labels.settings_verify_verifying,
-            verify_success: labels.settings_verify_success,
-            verify_bound: labels.settings_verify_bound,
-            verify_not_bound: labels.settings_verify_not_bound,
-            workspace_name: labels.settings_workspace_name,
-            branch_name: labels.settings_branch_name,
-        })
-        .map_err(|e| format!("serialize settings labels: {e}"))?;
-        Ok(View::new(Body::Html(assets::settings_document(&boot, &labels, Self::theme()))))
-    }
+    /// 渲染设置弹窗的静态页由 host 提供（`web/settings.html`）；
+    /// 此处不再渲染 HTML，逻辑与文案走 `settings-ready` → boot 消息回推。
 
     /// 面板初始数据：行、列定义、已持久化的列布局/项目选择、状态栏与文案。
     ///
@@ -425,7 +408,7 @@ impl MyHopeViews {
             ClientMessage::SyncSelected => self.sync_checked_endpoints(),
             ClientMessage::CheckSync => self.check_scan_statuses(),
             ClientMessage::Export => self.export_to_csv(ctx),
-            // 工具条「设置」：展开插件自绘设置面板（myhope-settings），复刻旧插件设置页。
+            // 工具条「设置」：打开自绘设置弹窗（myhope-settings-dialog，复刻旧插件设置页）。
             ClientMessage::Settings => {
                 host::reveal_view(SETTINGS_VIEW)?;
                 Ok(())
@@ -481,7 +464,7 @@ impl MyHopeViews {
     }
 
     /// 面板「同步选中」（对齐旧插件 onSyncSelected）：
-    /// 1. 确认同步数量（Yes/No 对话框）；2. 工作空间/分支取自设置面板配置（不再弹选择）；
+    /// 1. 确认同步数量（Yes/No 对话框）；2. 工作空间/分支取自设置弹窗配置（不再弹选择）；
     /// 3. 弹目标集合选择浮层（`web/target.html`，含「以项目名生成子目录」复选框）；
     /// 4. 用户在浮层确认（`SyncTargetChosen`）后由 [Self::run_sync_for] 真正推送。
     fn sync_checked_endpoints(&mut self) -> Result<(), Error> {
@@ -508,7 +491,7 @@ impl MyHopeViews {
             return Ok(());
         }
 
-        // 工作空间/分支来自设置面板（对齐旧插件 TargetPickerDialog 只读回显），未配置则提示。
+        // 工作空间/分支来自设置弹窗（对齐旧插件 TargetPickerDialog 只读回显），未配置则提示。
         let workspace_id = settings::project_workspace_id();
         let branch_id = settings::project_branch_id();
         if workspace_id.is_empty() || branch_id.is_empty() {
@@ -1043,13 +1026,15 @@ impl MyHopeViews {
     }
 
     // ====================================================================
-    //  设置面板（myhope-settings）
+    //  设置弹窗（myhope-settings-dialog）
     // ====================================================================
 
-    /// 处理设置面板消息。页面只发意图，配置读写与网络请求都在这里执行。
+    /// 处理设置弹窗消息。页面只发意图，配置读写与网络请求都在这里执行。
     fn handle_settings(&mut self, message: ClientMessage, _ctx: &Invocation) -> Result<(), Error> {
         match message {
             ClientMessage::SettingsReady | ClientMessage::SettingsReload => {
+                // 静态页就绪：先下发文案（settings-boot），再回推表单状态与目标选项。
+                self.post_settings_boot()?;
                 self.post_settings_state()?;
                 // 已绑定才自动加载目标列表（对齐旧插件：验证连接后再加载）
                 if !settings::access_instance_id().is_empty() && !settings::user_app_id().is_empty() {
@@ -1104,7 +1089,65 @@ impl MyHopeViews {
         }
     }
 
-    /// 回推当前配置给设置面板。
+    /// 弹窗 boot：下发设置页文案与 token 占位等变量（静态页 data-i18n 填充）。
+    fn post_settings_boot(&self) -> Result<(), Error> {
+        let labels = self.labels();
+        let message = SettingsBootMessage {
+            op: "settings-boot",
+            labels: SettingsI18nLabels {
+                settings_group_server: labels.settings_group_server,
+                settings_server_url: labels.settings_server_url,
+                settings_api_token: labels.settings_api_token,
+                settings_instance_id: labels.settings_instance_id,
+                settings_show_tokens: labels.settings_show_tokens,
+                settings_show_tokens_comment: labels.settings_show_tokens_comment,
+                settings_sync_to_global: labels.settings_sync_to_global,
+                settings_verify: labels.settings_verify,
+                settings_sync_to_global_comment: labels.settings_sync_to_global_comment,
+                settings_group_target: labels.settings_group_target,
+                settings_workspace: labels.settings_workspace,
+                settings_branch: labels.settings_branch,
+                settings_create_workspace: labels.settings_create_workspace,
+                settings_create_branch: labels.settings_create_branch,
+                settings_target_comment: labels.settings_target_comment,
+                settings_group_pr: labels.settings_group_pr,
+                settings_auto_publish_pr: labels.settings_auto_publish_pr,
+                settings_auto_publish_pr_comment: labels.settings_auto_publish_pr_comment,
+                settings_pr_target_branch: labels.settings_pr_target_branch,
+                settings_pr_comment: labels.settings_pr_comment,
+                settings_group_language: labels.settings_group_language,
+                settings_language: labels.settings_language,
+                settings_language_comment: labels.settings_language_comment,
+                settings_use_global_default: labels.settings_use_global_default,
+                settings_group_logging: labels.settings_group_logging,
+                settings_log_level: labels.settings_log_level,
+                settings_logging_comment: labels.settings_logging_comment,
+                settings_subdir: labels.settings_subdir,
+                settings_subdir_comment: labels.settings_subdir_comment,
+                settings_group_note: labels.settings_group_note,
+                settings_note: labels.settings_note,
+                settings_apply: labels.settings_apply,
+                settings_cancel: labels.settings_cancel,
+            },
+            boot: SettingsBootLabels {
+                token_stored: labels.settings_token_stored,
+                token_empty: labels.settings_token_empty,
+                verify_enter_url: labels.settings_verify_enter_url,
+                verify_enter_token: labels.settings_verify_enter_token,
+                verifying: labels.settings_verify_verifying,
+                verify_success: labels.settings_verify_success,
+                verify_bound: labels.settings_verify_bound,
+                verify_not_bound: labels.settings_verify_not_bound,
+                workspace_name: labels.settings_workspace_name,
+                branch_name: labels.settings_branch_name,
+            },
+        };
+        let json = serde_json::to_string(&message).map_err(|e| Error::from(format!("serialize settings boot: {e}")))?;
+        host::post_view_message(SETTINGS_VIEW, &json)?;
+        Ok(())
+    }
+
+    /// 回推当前配置给设置弹窗。
     fn post_settings_state(&self) -> Result<(), Error> {
         let state = SettingsStateMessage {
             op: "settings-state",
@@ -1124,7 +1167,7 @@ impl MyHopeViews {
         self.post_settings_json(&state)
     }
 
-    /// 拉取并把工作空间/分支列表回推给设置面板（需已绑定）。
+    /// 拉取并把工作空间/分支列表回推给设置弹窗（需已绑定）。
     fn post_settings_targets(&self) -> Result<(), Error> {
         let mut client = service::build_client().map_err(|e| Error::from(e))?;
         let (acc, app) = service::resolve_client_binding(&mut client).map_err(Error::from)?;
@@ -1328,8 +1371,7 @@ impl Views for MyHopeViews {
     fn render(&mut self, view: &str, _viewport: Option<Viewport>, ctx: &Invocation) -> Result<View, Error> {
         match view {
             PANEL_VIEW => self.render_panel(ctx),
-            SETTINGS_VIEW => self.render_settings(),
-            // 搜索弹窗是静态页（web/search.html），宿主不调用 Dialog 的 render。
+            // 搜索/设置/目标弹窗都是静态页（web/*.html），宿主不调用 Dialog 的 render。
             other => Err(Error::from(format!("unknown view: {other}"))),
         }
     }
@@ -1556,9 +1598,55 @@ fn build_collection_choices(items: &[SnapshotItem]) -> Vec<TargetCollectionChoic
     out
 }
 
-// ---- 设置面板消息（camelCase 与 JS 对齐）----
+// ---- 设置弹窗消息（camelCase 与 JS 对齐）----
 
-/// 设置面板 boot 的文案。
+/// 设置弹窗 boot 消息：下发 `i18n`（data-i18n 填充）与 `boot` 变量（token 占位等）。
+#[derive(Serialize)]
+struct SettingsBootMessage<'a> {
+    op: &'static str,
+    labels: SettingsI18nLabels<'a>,
+    boot: SettingsBootLabels<'a>,
+}
+
+/// 设置弹窗占位文案字段（与 `web/settings.html` 的 data-i18n 键一一对应，snake_case）。
+#[derive(Serialize)]
+struct SettingsI18nLabels<'a> {
+    settings_group_server: &'a str,
+    settings_server_url: &'a str,
+    settings_api_token: &'a str,
+    settings_instance_id: &'a str,
+    settings_show_tokens: &'a str,
+    settings_show_tokens_comment: &'a str,
+    settings_sync_to_global: &'a str,
+    settings_verify: &'a str,
+    settings_sync_to_global_comment: &'a str,
+    settings_group_target: &'a str,
+    settings_workspace: &'a str,
+    settings_branch: &'a str,
+    settings_create_workspace: &'a str,
+    settings_create_branch: &'a str,
+    settings_target_comment: &'a str,
+    settings_group_pr: &'a str,
+    settings_auto_publish_pr: &'a str,
+    settings_auto_publish_pr_comment: &'a str,
+    settings_pr_target_branch: &'a str,
+    settings_pr_comment: &'a str,
+    settings_group_language: &'a str,
+    settings_language: &'a str,
+    settings_language_comment: &'a str,
+    settings_use_global_default: &'a str,
+    settings_group_logging: &'a str,
+    settings_log_level: &'a str,
+    settings_logging_comment: &'a str,
+    settings_subdir: &'a str,
+    settings_subdir_comment: &'a str,
+    settings_group_note: &'a str,
+    settings_note: &'a str,
+    settings_apply: &'a str,
+    settings_cancel: &'a str,
+}
+
+/// 设置弹窗 boot 的变量（token 占位、校验提示、新建对话框标题）。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsBootLabels<'a> {
@@ -1574,7 +1662,7 @@ struct SettingsBootLabels<'a> {
     branch_name: &'a str,
 }
 
-/// 设置面板初始状态负载。
+/// 设置弹窗初始状态负载。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsStatePayload {
