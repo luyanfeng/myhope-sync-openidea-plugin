@@ -201,7 +201,7 @@ public class UserController {
     fn activate_subscribes_file_events() {
         let host = MockHost::install();
         let mut plugin = Main::default();
-        plugin.activate(&host.context("com.myhope.sync")).unwrap();
+        plugin.activate(&host.context("luyanfeng.myhope-sync")).unwrap();
         // 已订阅 file-saved / files-changed 事件并有路径过滤
         assert!(host.subscriptions().contains(&EventKind::FileSaved));
         assert!(host.subscriptions().contains(&EventKind::FilesChanged));

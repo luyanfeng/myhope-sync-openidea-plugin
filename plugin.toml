@@ -1,8 +1,9 @@
-id = "com.myhope.sync"
+id = "luyanfeng.myhope-sync"
 name = "MyHope Sync"
 version = "0.1.0"
 description = "Scan Spring Boot (Java) controllers and sync their REST endpoints to a MyHope Server branch snapshot."
-authors = []
+authors = ["luyanfeng"]
+categories = ["frameworks", "tools"]
 engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*", "on-language:java", "on-view:myhope-panel", "on-view:myhope-settings-dialog"]
