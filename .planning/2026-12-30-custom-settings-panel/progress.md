@@ -77,3 +77,14 @@ scope: plugin.toml capabilities
       面板/后台/搜索全路径直接放行；保留 net:ask（命令路径弹）+net:setting（SDK 页批准接任意 host）。
 验证: cargo test 156/0；check/build 通过；0f5a138 已推送
 下一步: 用户重装 dist/myhope-sync.oiplugin，localhost/127.0.0.1 即通；远程 host 需在 SDK 设置页批准
+
+## 2026-12-30 同步选中对齐旧插件（确认框 + 目标集合选择弹窗）
+scope: plugin.toml / web/target.html / views(mod,protocol,i18n)
+问题: 同步选中弹两次 QuickPick 强选工作空间/分支、目标集合用保存值、无确认框/子目录复选框
+修法: 工作空间/分支取自设置（不再选）；host::confirm 确认数量；新增 myhope-target-dialog
+      (contributes.dialogs + web/target.html 静态页) boot 下发集合层级 + 回显 + 子目录复选框，
+      确认后写回 target_collection_id/create_sub_directory 再同步（SyncSelected → 打开浮层 →
+      SyncTargetChosen → run_sync_for）；取消清 pending。SDK 无 close API → 浮层确认后显示结果、
+      由用户点外部关闭。
+验证: cargo test 158/0；check 2×dialogs；build/pack 通过（web/target.html 入包）
+提交: a48bac3
