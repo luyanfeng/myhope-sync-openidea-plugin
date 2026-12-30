@@ -1,0 +1,239 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MyHope Sync: Search</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+body {
+  font-family: var(--openidea-font-ui, system-ui, "Segoe UI", sans-serif);
+  font-size: var(--openidea-font-size, 13px);
+  color: var(--openidea-fg, #1f2328);
+  background: var(--openidea-bg, #fff);
+}
+/* 弹窗本体：全高 flex 布局（搜索条 | 选项 | 结果列表 | 状态栏） */
+#shell {
+  height: 100%;
+  display: flex; flex-direction: column;
+  background: var(--openidea-bg, #fff);
+}
+/* 顶部搜索条：放大镜 + 大输入框 + 分类标签 */
+.bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px 8px;
+}
+.bar svg { flex: 0 0 auto; width: 18px; height: 18px; opacity: .5; }
+.bar input {
+  flex: 1 1 auto; border: none; outline: none; background: transparent;
+  font: inherit; font-size: 15px; color: var(--openidea-fg, #1f2328);
+}
+.bar input::placeholder { color: var(--openidea-fg-muted, #8c959f); }
+.cat {
+  flex: 0 0 auto; font-size: 11px; color: var(--openidea-fg-muted, #8c959f);
+  padding: 2px 9px; border: 1px solid var(--openidea-border, #d9dde3); border-radius: 999px;
+}
+.options {
+  display: flex; gap: 14px; align-items: center;
+  padding: 2px 14px 8px; border-bottom: 2px solid var(--openidea-accent, #3574f0);
+  font-size: 12px; color: var(--openidea-fg-muted, #5c6570);
+}
+.options label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
+.options label.disabled { opacity: .45; pointer-events: none; }
+#list { flex: 1 1 auto; overflow: auto; padding: 4px 0; }
+.hit { padding: 6px 14px; cursor: pointer; border-left: 2px solid transparent; }
+.hit .l1 { line-height: 20px; }
+.hit .l2 { font-size: 11px; color: var(--openidea-fg-muted, #656d76); }
+.hit mark { background: #fff59d; color: #000; border-radius: 2px; }
+[data-theme="dark"] .hit mark { background: #8a7d00; color: #fff; }
+.hit:hover { background: var(--openidea-bg-hover, #eef0f2); }
+.hit.selected { background: var(--openidea-bg-selected, rgba(9, 105, 218, .14)); border-left-color: var(--openidea-accent, #3574f0); }
+.placeholder { padding: 16px 14px; color: var(--openidea-fg-muted, #656d76); font-style: italic; }
+.loadmore { padding: 10px; text-align: center; color: var(--openidea-accent, #3574f0); cursor: pointer; }
+/* 底部：匹配统计在左，快捷键提示在右 */
+.statusbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 5px 14px; border-top: 1px solid var(--openidea-border, #e5e7eb);
+  color: var(--openidea-fg-muted, #656d76); font-size: 11px; flex: 0 0 auto;
+}
+</style>
+</head>
+<body>
+<div id="shell">
+  <div class="bar">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.6 10.6 L14.2 14.2"/></svg>
+    <input type="text" id="q" autocomplete="off" spellcheck="false" placeholder="…">
+    <span class="cat" id="search-cat">…</span>
+  </div>
+  <div class="options">
+    <label><input type="checkbox" id="opt-module"> <span id="lbl-module">…</span></label>
+    <label><input type="checkbox" id="opt-case"> <span id="lbl-case">…</span></label>
+    <label><input type="checkbox" id="opt-words"> <span id="lbl-words">…</span></label>
+    <label><input type="checkbox" id="opt-order" checked> <span id="lbl-order">…</span></label>
+  </div>
+  <div id="list"></div>
+  <div class="statusbar">
+    <span id="search-status"></span>
+    <span class="hints" id="search-hints">…</span>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var L = window.__MYHOPE__ || {};
+  var listEl = document.getElementById("list");
+  var qEl = document.getElementById("q");
+  var statusEl = document.getElementById("search-status");
+  var cbModule = document.getElementById("opt-module");
+  var cbCase = document.getElementById("opt-case");
+  var cbWord = document.getElementById("opt-words");
+  var cbOrder = document.getElementById("opt-order");
+  var selected = -1;
+
+  function post(msg) { try { window.openidea.postMessage(JSON.stringify(msg)); } catch (e) {} }
+  function el(tag, cls, html) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (html != null) n.innerHTML = html;
+    return n;
+  }
+
+  function setStatus(t) { if (statusEl) statusEl.textContent = t || ""; }
+
+  function applyLabels(labels) {
+    if (!labels) return;
+    L = labels;
+    var set = function (id, v) { var n = document.getElementById(id); if (n && v) n.textContent = v; };
+    if (qEl && labels.search_placeholder) qEl.placeholder = labels.search_placeholder;
+    set("search-cat", labels.search_title);
+    set("lbl-module", labels.search_limit_module);
+    set("lbl-case", labels.search_case_sensitive);
+    set("lbl-words", labels.search_word_match);
+    set("lbl-order", labels.search_ignore_order);
+    set("search-hints", (labels.search_navigate_hint || "") + " · " + (labels.search_history_hint || ""));
+    if (!statusEl.textContent) setStatus(labels.search_type_to_search || "");
+  }
+
+  function currentQuery() {
+    return {
+      op: "search",
+      query: qEl.value,
+      caseSensitive: cbCase.checked,
+      wordMatch: cbWord.checked,
+      ignoreOrder: cbOrder.checked,
+      moduleOnly: cbModule.checked
+    };
+  }
+
+  var timer = null;
+  function scheduleSearch() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(function () { post(currentQuery()); }, 250);
+  }
+  qEl.addEventListener("input", scheduleSearch);
+  [cbCase, cbWord, cbOrder, cbModule].forEach(function (cb) {
+    if (!cb) return;
+    cb.addEventListener("change", function () {
+      if (cb === cbWord) cbOrder.disabled = !cbWord.checked;
+      scheduleSearch();
+    });
+  });
+  if (cbOrder) cbOrder.disabled = true;
+
+  function clearList() {
+    listEl.textContent = "";
+    selected = -1;
+  }
+  function showPlaceholder(t) {
+    clearList();
+    listEl.appendChild(el("div", "placeholder", t));
+  }
+  function renderHits(hits, append) {
+    if (!append) clearList();
+    hits.forEach(function (h) {
+      var row = el("div", "hit", "");
+      row.dataset.key = h.key;
+      row.appendChild(el("div", "l1", h.lineHtml));
+      if (h.subHtml) row.appendChild(el("div", "l2", h.subHtml));
+      row.addEventListener("click", function () {
+        selectIndex(Array.prototype.indexOf.call(listEl.children, row));
+      });
+      row.addEventListener("dblclick", function () { post({ op: "activate", key: h.key }); });
+      listEl.appendChild(row);
+    });
+  }
+  function selectIndex(index) {
+    var rows = listEl.querySelectorAll(".hit");
+    if (!rows.length) return;
+    selected = Math.max(0, Math.min(rows.length - 1, index));
+    Array.prototype.forEach.call(rows, function (c, i) { c.classList.toggle("selected", i === selected); });
+    var target = rows[selected]; if (target) target.scrollIntoView({ block: "nearest" });
+  }
+  function visibleHits() { return listEl.querySelectorAll(".hit"); }
+  function showMore() {
+    listEl.appendChild(el("div", "loadmore", L.search_load_more || "Show more"));
+  }
+
+  // 键盘：Enter 打开 / 上下选择 / Alt+A 历史回溯
+  document.addEventListener("keydown", function (ev) {
+    if (ev.altKey && ev.key.toLowerCase() === "a") {
+      ev.preventDefault();
+      post({ op: "history", forward: !ev.shiftKey });
+      return;
+    }
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      var rows = visibleHits();
+      if (!rows.length) return;
+      var target = rows[selected >= 0 ? selected : 0];
+      if (target) post({ op: "activate", key: target.dataset.key });
+      return;
+    }
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      var rows = visibleHits();
+      if (!rows.length) return;
+      selectIndex(selected + (ev.key === "ArrowDown" ? 1 : -1));
+    }
+  });
+  document.addEventListener("click", function (ev) {
+    if (ev.target.classList && ev.target.classList.contains("loadmore")) {
+      post({ op: "more" });
+      ev.target.remove();
+    }
+  });
+
+  if (window.openidea && openidea.onMessage) {
+    openidea.onMessage(function (text) {
+      try {
+        var msg = JSON.parse(text);
+        if (msg.op === "boot") {
+          applyLabels(msg.labels);
+          if (qEl) qEl.focus();
+          if (!listEl.children.length) showPlaceholder(L.search_type_to_search || "");
+          return;
+        }
+        if (msg.op === "results") {
+          if (msg.hits && msg.hits.length) {
+            renderHits(msg.hits, !!msg.append);
+            if (msg.hasMore) showMore();
+          } else if (!msg.append) {
+            showPlaceholder(L.search_no_match || "No match");
+          }
+          if (msg.shown != null && msg.total != null) {
+            setStatus(msg.shown + " / " + msg.total);
+          }
+        } else if (msg.op === "query") {
+          qEl.value = msg.query;
+          scheduleSearch();
+        }
+      } catch (e) {}
+    });
+  }
+  // 页面就绪：向 Rust 请求 boot（labels + 主题由宿主帧注入 data-theme）
+  post({ op: "search-ready" });
+  if (qEl) qEl.focus();
+})();
+</script>
+</body>
+</html>

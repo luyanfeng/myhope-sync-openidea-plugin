@@ -35,6 +35,16 @@ const KEY_BRANCH_ID: &str = "branchId";
 const KEY_BRANCH_NAME: &str = "branchName";
 const KEY_TARGET_COLLECTION_ID: &str = "targetCollectionId";
 
+/// 账号级/界面配置字段的 storage 键。插件无法写自己的 schema 设置（SDK 只读），
+/// 自定义设置面板写入这里：项目级（`proj.`）覆盖 → 全局（`global.`）默认 →
+/// schema 值 → 代码默认，与旧插件 AppSettings/ProjectAppSettings 分层一致。
+const KEY_CFG_SERVER_URL: &str = "serverUrl";
+const KEY_CFG_LANGUAGE: &str = "language";
+const KEY_CFG_LOG_LEVEL: &str = "logLevel";
+const KEY_CFG_CREATE_SUB_DIR: &str = "createSubDirectory";
+const KEY_CFG_AUTO_PUBLISH_PR: &str = "autoPublishPr";
+const KEY_CFG_PR_TARGET_BRANCH: &str = "prTargetBranchId";
+
 /// 兜底的 MyHope 用户名（无法从系统取到登录名时）。
 const FALLBACK_USER_NAME: &str = "MyHope Plugin";
 
@@ -162,40 +172,6 @@ pub const STORAGE_PREFIX: &str = "proj.";
 /// storage 顶层（全局共享，如近期 workspace 列表）。
 pub const STORAGE_GLOBAL_PREFIX: &str = "global.";
 
-/// 读取服务器地址（schema: serverUrl）。
-pub fn server_url() -> String {
-    host::setting_string("serverUrl").unwrap_or_default()
-}
-
-/// 读取界面语言（schema: language），缺省 en。
-pub fn language() -> String {
-    host::setting_string("language")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "en".to_string())
-}
-
-/// 读取日志级别（schema: logLevel），缺省 INFO。
-pub fn log_level() -> String {
-    host::setting_string("logLevel")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "INFO".to_string())
-}
-
-/// 读取是否按模块创建子目录（schema: createSubDirectory），缺省 true。
-pub fn create_sub_directory() -> bool {
-    host::setting_bool("createSubDirectory").unwrap_or(true)
-}
-
-/// 读取是否自动发布 PR（schema: autoPublishPr），缺省 false。
-pub fn auto_publish_pr() -> bool {
-    host::setting_bool("autoPublishPr").unwrap_or(false)
-}
-
-/// 读取 PR 目标分支（schema: prTargetBranchId），空则不自动创建 PR。
-pub fn pr_target_branch_id() -> String {
-    host::setting_string("prTargetBranchId").unwrap_or_default()
-}
-
 /// API 令牌是否已存。
 pub fn has_api_token() -> bool {
     host::secret_is_set(SECRET_API_TOKEN)
@@ -226,6 +202,130 @@ pub fn project_storage_set(key: &str, value: &str) -> Result<(), String> {
 pub fn project_storage_delete(key: &str) -> Result<(), String> {
     host::storage::delete(&format!("{STORAGE_PREFIX}{key}"))
         .map_err(|e| format!("storage_delete({key}) failed: {e}"))
+}
+
+/// 非空读取（空串视为未设置）。
+fn non_empty(v: Option<String>) -> Option<String> {
+    v.filter(|s| !s.trim().is_empty())
+}
+
+/// 设置读取链：项目覆盖 → 全局覆盖 → schema 默认。对齐旧插件
+/// AppSettings（全局）+ ProjectAppSettings（项目覆盖，空=回落全局）的分层语义。
+fn layered_string(key: &str, schema_key: &str) -> String {
+    non_empty(project_storage_get(key))
+        .or_else(|| non_empty(global_storage_get(key)))
+        .or_else(|| non_empty(host::setting_string(schema_key)))
+        .unwrap_or_default()
+}
+
+/// 读取服务器地址（项目覆盖 → 全局 → schema: serverUrl）。
+pub fn server_url() -> String {
+    layered_string(KEY_CFG_SERVER_URL, "serverUrl")
+}
+
+/// 写入服务器地址（默认写项目级覆盖；`global = true` 写全局默认）。
+pub fn set_server_url(value: &str, global: bool) -> Result<(), String> {
+    if global {
+        global_storage_set(KEY_CFG_SERVER_URL, value)
+    } else {
+        project_storage_set(KEY_CFG_SERVER_URL, value)
+    }
+}
+
+/// 读取界面语言（项目覆盖 → 全局 → schema: language），缺省 en。
+pub fn language() -> String {
+    let value = layered_string(KEY_CFG_LANGUAGE, "language");
+    if value.is_empty() {
+        "en".to_string()
+    } else {
+        value
+    }
+}
+
+/// 写入界面语言（`""` 表示清除项目覆盖，回落到全局）。
+pub fn set_language(value: &str, global: bool) -> Result<(), String> {
+    write_layer(KEY_CFG_LANGUAGE, value, global)
+}
+
+/// 界面语言的「项目层原值」（`""` 表示未覆盖，设置面板显示「使用全局默认」）。
+pub fn layered_language_or_global() -> String {
+    non_empty(project_storage_get(KEY_CFG_LANGUAGE)).unwrap_or_default()
+}
+
+/// 日志级别的「项目层原值」（`""` 表示未覆盖）。
+pub fn layered_log_level_or_global() -> String {
+    non_empty(project_storage_get(KEY_CFG_LOG_LEVEL)).unwrap_or_default()
+}
+
+/// 读取日志级别（项目覆盖 → 全局 → schema: logLevel），缺省 INFO。
+pub fn log_level() -> String {
+    let value = layered_string(KEY_CFG_LOG_LEVEL, "logLevel");
+    if value.is_empty() {
+        "INFO".to_string()
+    } else {
+        value
+    }
+}
+
+/// 写入日志级别（`""` 表示清除项目覆盖，回落到全局）。
+pub fn set_log_level(value: &str, global: bool) -> Result<(), String> {
+    write_layer(KEY_CFG_LOG_LEVEL, value, global)
+}
+
+/// 读取是否按模块创建子目录（项目覆盖 → 全局 → schema: createSubDirectory），缺省 true。
+pub fn create_sub_directory() -> bool {
+    layered_bool(KEY_CFG_CREATE_SUB_DIR, "createSubDirectory").unwrap_or(true)
+}
+
+/// 写入是否按模块创建子目录。
+pub fn set_create_sub_directory(value: bool, global: bool) -> Result<(), String> {
+    let text = if value { "true" } else { "false" };
+    write_layer(KEY_CFG_CREATE_SUB_DIR, text, global)
+}
+
+/// 读取是否自动发布 PR（项目覆盖 → 全局 → schema: autoPublishPr），缺省 false。
+pub fn auto_publish_pr() -> bool {
+    layered_bool(KEY_CFG_AUTO_PUBLISH_PR, "autoPublishPr").unwrap_or(false)
+}
+
+/// 写入是否自动发布 PR。
+pub fn set_auto_publish_pr(value: bool, global: bool) -> Result<(), String> {
+    let text = if value { "true" } else { "false" };
+    write_layer(KEY_CFG_AUTO_PUBLISH_PR, text, global)
+}
+
+/// 读取 PR 目标分支（项目覆盖 → 全局 → schema: prTargetBranchId），空则不自动创建 PR。
+pub fn pr_target_branch_id() -> String {
+    layered_string(KEY_CFG_PR_TARGET_BRANCH, "prTargetBranchId")
+}
+
+/// 写入 PR 目标分支。
+pub fn set_pr_target_branch_id(value: &str, global: bool) -> Result<(), String> {
+    write_layer(KEY_CFG_PR_TARGET_BRANCH, value, global)
+}
+
+/// 分层布尔读取（`true`/`false` 文本）。
+fn layered_bool(key: &str, schema_key: &str) -> Option<bool> {
+    non_empty(project_storage_get(key))
+        .or_else(|| non_empty(global_storage_get(key)))
+        .map(|v| v == "true")
+        .or_else(|| host::setting_bool(schema_key))
+}
+
+/// 分层写入；`global = true` 写全局默认，否则写项目覆盖。空值清除该层（回落下一层）。
+fn write_layer(key: &str, value: &str, global: bool) -> Result<(), String> {
+    if global {
+        if value.trim().is_empty() {
+            host::storage::delete(&format!("{STORAGE_GLOBAL_PREFIX}{key}"))
+                .map_err(|e| format!("storage_delete({key}) failed: {e}"))
+        } else {
+            global_storage_set(key, value)
+        }
+    } else if value.trim().is_empty() {
+        project_storage_delete(key)
+    } else {
+        project_storage_set(key, value)
+    }
 }
 
 /// 全局 storage 读取（近期 workspace 列表等跨工程数据）。

@@ -18,8 +18,9 @@ use openidea_plugin::{
     Error, Event, EventKind, Invocation, NotificationLevel, Plugin, host, register_plugin,
     views::{View, ViewEvent, Viewport, Views},
 };
-use views::{MyHopeViews, PANEL_VIEW, SEARCH_VIEW};
-
+use views::{MyHopeViews, PANEL_VIEW};
+#[cfg(test)]
+use views::SEARCH_VIEW;
 use crate::views::panel::CopyKind;
 
 #[derive(Default)]
@@ -45,8 +46,8 @@ impl Plugin for Main {
                 Ok(None)
             }
             "global-search" => {
-                // 浮动端点搜索：Ctrl+\ 弹出原生浮层弹窗（pick_search），输入即过滤、回车跳源码。
-                self.views.pick_endpoint_search(ctx)?;
+                // 全局接口搜索：弹出 Search Everywhere 式浮层（复刻旧插件 EndpointSearchPopup）。
+                self.views.reveal_search()?;
                 Ok(None)
             }
             "copy-full-url" => {
@@ -83,6 +84,11 @@ impl Plugin for Main {
             // 设置页动作按钮：选择同步目标（工作空间 + 分支）
             "pick-sync-target" => {
                 self.views.choose_sync_target()?;
+                Ok(None)
+            }
+            // 打开插件自绘设置面板（复刻旧插件设置页 UI 与行为）
+            "open-settings" => {
+                host::reveal_view(views::SETTINGS_VIEW)?;
                 Ok(None)
             }
             _ => Err(format!("unknown command {id}").into()),
@@ -167,9 +173,9 @@ public class UserController {
         let mut plugin = Main::default();
         plugin.run_command("open-panel", &host.invocation(), None).unwrap();
         assert!(host.revealed_views().contains(&PANEL_VIEW.to_string()));
-        // global-search 现在是浮动端点搜索（pick_search），不再揭示工具窗口搜索视图。
+        // global-search 弹出搜索弹窗（dialog popup），揭示的是 myhope-search-dialog。
         plugin.run_command("global-search", &host.invocation(), None).unwrap();
-        assert!(!host.revealed_views().contains(&SEARCH_VIEW.to_string()));
+        assert!(host.revealed_views().contains(&SEARCH_VIEW.to_string()));
     }
 
     #[test]
@@ -223,7 +229,8 @@ public class UserController {
             &invocation,
         );
         assert!(host.refreshed_views().contains(&PANEL_VIEW.to_string()));
-        assert!(host.refreshed_views().contains(&SEARCH_VIEW.to_string()));
+        // 搜索弹窗是静态页：不参与 refresh（打开时自行再扫描）。
+        assert!(!host.refreshed_views().contains(&SEARCH_VIEW.to_string()));
     }
 
     #[test]

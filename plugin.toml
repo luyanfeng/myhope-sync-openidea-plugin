@@ -5,7 +5,7 @@ description = "Scan Spring Boot (Java) controllers and sync their REST endpoints
 authors = []
 engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
-activation = ["on-command:*", "on-view:myhope-panel", "on-view:myhope-search"]
+activation = ["on-command:*", "on-view:myhope-panel", "on-view:myhope-settings"]
 
 # 界面语言随用户设置（i18n 走 locales/），flags 保持精简。
 
@@ -13,6 +13,7 @@ activation = ["on-command:*", "on-view:myhope-panel", "on-view:myhope-search"]
 required = ["project.read", "editor.read", "storage", "events"]
 optional = [
   "clipboard",
+  "net:ask",
   "net.http:setting:serverUrl",
   "net:setting:serverUrl",
   "secrets",
@@ -20,6 +21,7 @@ optional = [
 
 [capabilities.reasons]
 "clipboard" = "Copy endpoint URLs, paths, cURL commands and JSON templates to the system clipboard from the editor context menu and the endpoint table."
+"net:ask" = "Ask once before connecting to your MyHope Server host (the address you entered in Settings), so any HTTPS or local host works without re-declaring it in the manifest."
 "net.http:setting:serverUrl" = "Talk to your MyHope Server instance at the address in Settings (plain HTTP)."
 "net:setting:serverUrl" = "Talk to your MyHope Server instance at the address in Settings (HTTPS)."
 "secrets" = "Keep your MyHope API token in the system keychain; it is never shown as plain text."
@@ -97,6 +99,12 @@ id = "pick-sync-target"
 title = "MyHope Sync: Select Sync Target"
 category = "MyHope Sync"
 
+# 打开插件自绘设置面板（复刻旧插件设置页 UI 与行为）。
+[[contributes.commands]]
+id = "open-settings"
+title = "MyHope Sync: Open Settings"
+category = "MyHope Sync"
+
 # ---- Keymaps ----
 [[contributes.keymaps]]
 command = "global-search"
@@ -136,9 +144,20 @@ title = "MyHope Sync"
 icon = "plugin"
 location = "right"
 
-# 自绘全局搜索视图（Ctrl+\ 呼出后聚焦）
-[[contributes.views]]
-id = "myhope-search"
+# 自绘全局搜索弹窗（Ctrl+\ 呼出；Search Everywhere 式浮层，点外部关闭）
+# 与旧插件 EndpointSearchPopup 对齐：静态页（web/search.html）即弹窗内容，
+# 逻辑由 Rust 端 postMessage 驱动（boot ready 后下发 labels/搜索结果）。
+[[contributes.dialogs]]
+id = "myhope-search-dialog"
 title = "MyHope Sync: Search"
-icon = "search"
-location = "bottom"
+web = "web/search.html"
+width = 780
+height = 340
+popup = true
+
+# 自绘设置面板（复刻旧插件设置页：服务器配置/同步目标/自动PR/语言/日志）
+[[contributes.views]]
+id = "myhope-settings"
+title = "MyHope Sync: Settings"
+icon = "plugin"
+location = "right"

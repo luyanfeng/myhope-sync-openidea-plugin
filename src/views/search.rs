@@ -18,6 +18,7 @@ pub const HISTORY_LIMIT: usize = 20;
 
 /// 一条搜索结果。
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     /// 端点内存键（与面板行一致）。
     pub key: String,

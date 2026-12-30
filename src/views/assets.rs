@@ -488,217 +488,6 @@ pub const PANEL_JS: &str = r#"
 })();
 "#;
 
-/// 全局搜索视图样式。
-pub const SEARCH_CSS: &str = r#"
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
-body {
-  font-family: var(--openidea-font-ui, system-ui, "Segoe UI", sans-serif);
-  font-size: var(--openidea-font-size, 13px);
-  color: var(--openidea-fg, #1f2328);
-  background: var(--openidea-bg, #fff);
-}
-/* 双 Shift 弹窗式背景：半透明遮罩模拟浮层 */
-#backdrop {
-  position: fixed; inset: 0;
-  background: rgba(127, 131, 141, .24);
-  display: flex; align-items: flex-start; justify-content: center;
-  padding-top: 7vh;
-}
-[data-theme="dark"] #backdrop { background: rgba(0, 0, 0, .45); }
-#shell {
-  width: min(680px, 94vw); max-height: 86vh;
-  display: flex; flex-direction: column;
-  background: var(--openidea-bg, #fff);
-  border-radius: 10px;
-  border: 1px solid var(--openidea-border, #d9dde3);
-  box-shadow: 0 12px 48px rgba(0, 0, 0, .22), 0 2px 8px rgba(0, 0, 0, .12);
-  overflow: hidden;
-}
-/* 顶部搜索条：放大镜 + 大输入框 + 分类标签 */
-.bar {
-  display: flex; align-items: center; gap: 10px;
-  padding: 10px 14px 8px;
-}
-.bar svg { flex: 0 0 auto; width: 18px; height: 18px; opacity: .5; }
-.bar input {
-  flex: 1 1 auto; border: none; outline: none; background: transparent;
-  font: inherit; font-size: 15px; color: var(--openidea-fg, #1f2328);
-}
-.bar input::placeholder { color: var(--openidea-fg-muted, #8c959f); }
-.cat {
-  flex: 0 0 auto; font-size: 11px; color: var(--openidea-fg-muted, #8c959f);
-  padding: 2px 9px; border: 1px solid var(--openidea-border, #d9dde3); border-radius: 999px;
-}
-.options {
-  display: flex; gap: 14px; align-items: center;
-  padding: 2px 14px 8px; border-bottom: 2px solid var(--openidea-accent, #3574f0);
-  font-size: 12px; color: var(--openidea-fg-muted, #5c6570);
-}
-.options label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
-.options label.disabled { opacity: .45; pointer-events: none; }
-#list { flex: 1 1 auto; overflow: auto; padding: 4px 0; }
-.hit { padding: 6px 14px; cursor: pointer; border-left: 2px solid transparent; }
-.hit .l1 { line-height: 20px; }
-.hit .l2 { font-size: 11px; color: var(--openidea-fg-muted, #656d76); }
-.hit mark { background: #fff59d; color: #000; border-radius: 2px; }
-[data-theme="dark"] .hit mark { background: #8a7d00; color: #fff; }
-.hit:hover { background: var(--openidea-bg-hover, #eef0f2); }
-.hit.selected { background: var(--openidea-bg-selected, rgba(9, 105, 218, .14)); border-left-color: var(--openidea-accent, #3574f0); }
-.placeholder { padding: 16px 14px; color: var(--openidea-fg-muted, #656d76); font-style: italic; }
-.loadmore { padding: 10px; text-align: center; color: var(--openidea-accent, #3574f0); cursor: pointer; }
-/* 底部：匹配统计在左，快捷键提示在右（对齐双 Shift 状态栏） */
-.statusbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 5px 14px; border-top: 1px solid var(--openidea-border, #e5e7eb);
-  color: var(--openidea-fg-muted, #656d76); font-size: 11px; flex: 0 0 auto;
-}
-"#;
-
-/// 全局搜索视图脚本。
-pub const SEARCH_JS: &str = r#"
-(function () {
-  "use strict";
-  var L = window.__MYHOPE__ || {};
-  var listEl = document.getElementById("list");
-  var qEl = document.getElementById("q");
-  var statusEl = document.getElementById("search-status");
-  var cbModule = document.getElementById("opt-module");
-  var cbCase = document.getElementById("opt-case");
-  var cbWord = document.getElementById("opt-words");
-  var cbOrder = document.getElementById("opt-order");
-  var selected = -1;
-
-  function post(msg) { try { window.openidea.postMessage(JSON.stringify(msg)); } catch (e) {} }
-  function el(tag, cls, html) {
-    var n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (html != null) n.innerHTML = html;
-    return n;
-  }
-
-  function setStatus(t) { if (statusEl) statusEl.textContent = t || ""; }
-
-  function currentQuery() {
-    return {
-      op: "search",
-      query: qEl.value,
-      caseSensitive: cbCase.checked,
-      wordMatch: cbWord.checked,
-      ignoreOrder: cbOrder.checked,
-      moduleOnly: cbModule.checked
-    };
-  }
-
-  var timer = null;
-  function scheduleSearch() {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(function () { post(currentQuery()); }, 250);
-  }
-  qEl.addEventListener("input", scheduleSearch);
-  [cbCase, cbWord, cbOrder, cbModule].forEach(function (cb) {
-    if (!cb) return;
-    cb.addEventListener("change", function () {
-      if (cb === cbWord) cbOrder.disabled = !cbWord.checked;
-      scheduleSearch();
-    });
-  });
-  if (cbOrder) cbOrder.disabled = true;
-
-  function clearList() {
-    listEl.textContent = "";
-    selected = -1;
-  }
-  function showPlaceholder(t) {
-    clearList();
-    listEl.appendChild(el("div", "placeholder", t));
-  }
-  function renderHits(hits, append) {
-    if (!append) clearList();
-    hits.forEach(function (h) {
-      var row = el("div", "hit", "");
-      row.dataset.key = h.key;
-      row.appendChild(el("div", "l1", h.lineHtml));
-      if (h.subHtml) row.appendChild(el("div", "l2", h.subHtml));
-      row.addEventListener("click", function () {
-        selectIndex(Array.prototype.indexOf.call(listEl.children, row));
-      });
-      row.addEventListener("dblclick", function () { post({ op: "activate", key: h.key }); });
-      listEl.appendChild(row);
-    });
-  }
-  function selectIndex(index) {
-    var rows = listEl.querySelectorAll(".hit");
-    if (!rows.length) return;
-    selected = Math.max(0, Math.min(rows.length - 1, index));
-    Array.prototype.forEach.call(rows, function (c, i) { c.classList.toggle("selected", i === selected); });
-    var target = rows[selected]; if (target) target.scrollIntoView({ block: "nearest" });
-  }
-  function visibleHits() { return listEl.querySelectorAll(".hit"); }
-  function showMore() {
-    listEl.appendChild(el("div", "loadmore", L.search_load_more || "Show more"));
-  }
-
-  // 键盘：Enter 打开 / 上下选择 / Alt+A 历史回溯
-  document.addEventListener("keydown", function (ev) {
-    if (ev.altKey && ev.key.toLowerCase() === "a") {
-      ev.preventDefault();
-      post({ op: "history", forward: !ev.shiftKey });
-      return;
-    }
-    if (ev.key === "Enter") {
-      ev.preventDefault();
-      var rows = visibleHits();
-      if (!rows.length) return;
-      var target = rows[selected >= 0 ? selected : 0];
-      if (target) post({ op: "activate", key: target.dataset.key });
-      return;
-    }
-    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-      ev.preventDefault();
-      var rows = visibleHits();
-      if (!rows.length) return;
-      selectIndex(selected + (ev.key === "ArrowDown" ? 1 : -1));
-    }
-  });
-  document.addEventListener("click", function (ev) {
-    if (ev.target.classList && ev.target.classList.contains("loadmore")) {
-      post({ op: "more" });
-      ev.target.remove();
-    }
-  });
-
-  if (window.openidea && openidea.onMessage) {
-    openidea.onMessage(function (text) {
-      try {
-        var msg = JSON.parse(text);
-        if (msg.op === "results") {
-          if (msg.hits && msg.hits.length) {
-            renderHits(msg.hits, !!msg.append);
-            if (msg.hasMore) showMore();
-          } else if (!msg.append) {
-            showPlaceholder(L.search_no_match || "No match");
-          }
-          if (msg.shown != null && msg.total != null) {
-            setStatus(msg.shown + " / " + msg.total);
-          }
-        } else if (msg.op === "query") {
-          qEl.value = msg.query;
-          scheduleSearch();
-        }
-      } catch (e) {}
-    });
-  }
-
-  // 打开即聚焦输入框（对齐旧插件弹窗 setRequestFocus(true)，可直接键入搜索）
-  if (qEl) qEl.focus();
-
-  showPlaceholder(L.search_type_to_search || "Type to search…");
-  setStatus((L.search_history_hint || "Alt+A history") + " · " + (L.search_navigate_hint || "Enter opens"));
-  qEl.focus();
-})();
-"#;
-
 // ========================================================================
 //  文档组装：把常量 CSS/JS 与 Rust 渲染的初始数据拼成完整 HTML body
 // ========================================================================
@@ -787,11 +576,179 @@ window.__MYHOPE__ = {boot};
     )
 }
 
-/// 组装全局搜索视图的 HTML body。
-///
-/// `labels_json` 是搜索视图展示文案的 JSON（`window.__MYHOPE__`），
-/// `labels` 用于渲染静态标题/选项文案，`theme` 为 `light` / `dark`。
-pub fn search_document(labels_json: &str, labels: &crate::views::i18n::Labels, theme: &str) -> String {
+/// 设置面板样式（复刻旧插件的分组表单布局：分组标题 + 标签列/控件列 + 注释行）。
+pub const SETTINGS_CSS: &str = r#"
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; }
+body {
+  font-family: var(--openidea-font-ui, system-ui, "Segoe UI", sans-serif);
+  font-size: var(--openidea-font-size, 13px);
+  color: var(--openidea-fg, #1f2328);
+  background: var(--openidea-bg, #ffffff);
+}
+.pad { padding: 10px 16px 16px; }
+.group { margin: 14px 0 4px; }
+.group > .hdr {
+  font-weight: 600; color: var(--openidea-fg, #1f2328);
+  border-bottom: 1px solid var(--openidea-border, #dfe1e5);
+  padding-bottom: 4px; margin-bottom: 8px;
+}
+.row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.row > label.lbl {
+  flex: 0 0 130px; text-align: right; color: var(--openidea-fg-muted, #57606a);
+}
+.row > .ctl { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+input[type="text"], input[type="password"], select {
+  font: inherit; color: var(--openidea-fg, #1f2328);
+  background: var(--openidea-bg-input, #ffffff);
+  border: 1px solid var(--openidea-border, #d1d5da); border-radius: 4px;
+  padding: 4px 8px; width: 100%; min-width: 0;
+}
+input[readonly] { background: var(--openidea-bg-elevated, #f6f7f8); }
+select { max-width: 100%; }
+button {
+  font: inherit; color: var(--openidea-fg, #1f2328);
+  background: var(--openidea-bg-elevated, #f6f7f8);
+  border: 1px solid var(--openidea-border, #d1d5da);
+  border-radius: 4px; padding: 4px 10px; cursor: pointer; white-space: nowrap;
+}
+button:hover { background: var(--openidea-bg-hover, #eef0f2); }
+button.primary { background: var(--openidea-accent, #0969da); color: var(--openidea-fg-on-accent, #fff); border-color: transparent; }
+button:disabled { opacity: .5; cursor: default; }
+.comment { color: var(--openidea-fg-muted, #6e7781); font-size: 12px; margin: 2px 0 6px 140px; }
+.inline-check { display: inline-flex; align-items: center; gap: 6px; }
+.status { font-size: 12px; }
+.status.ok { color: var(--openidea-success, #1a7f37); }
+.status.err { color: var(--openidea-error, #cf222e); }
+.status.busy { color: var(--openidea-fg-muted, #6e7781); }
+.footer {
+  position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 8px;
+  padding: 10px 16px; border-top: 1px solid var(--openidea-border, #dfe1e5);
+  background: var(--openidea-bg, #ffffff);
+}
+.hidden { display: none !important; }
+"#;
+
+/// 设置面板脚本：读写表单、校验连接、加载/新建工作空间与分支。
+pub const SETTINGS_JS: &str = r#"
+(function () {
+  const boot = window.__MYHOPE__ || {};
+  const $ = (id) => document.getElementById(id);
+  function post(msg) { if (window.openidea && openidea.postMessage) openidea.postMessage(JSON.stringify(msg)); }
+
+  function tokenLabel() {
+    const s = $("api-token").value.trim();
+    if (s.length) return s;
+    return $("api-token").dataset.stored === "1" ? boot.tokenStored : boot.tokenEmpty;
+  }
+  function toggleTokens() {
+    const inp = $("api-token");
+    inp.type = $("show-tokens").checked ? "text" : "password";
+  }
+  function applyVerifyState(kind, text) {
+    const el = $("verify-status");
+    el.className = "status " + (kind || "");
+    el.textContent = text || "";
+  }
+  function collect() {
+    const languageSel = $("language");
+    const logSel = $("log-level");
+    return {
+      serverUrl: $("server-url").value.trim(),
+      apiToken: $("api-token").value,
+      language: languageSel.value,
+      logLevel: logSel.value,
+      workspaceId: $("workspace").value,
+      branchId: $("branch").value,
+      branchName: $("branch").selectedOptions[0] ? $("branch").selectedOptions[0].textContent : "",
+      autoPublishPr: $("auto-publish-pr").checked,
+      prTargetBranchId: $("pr-target-branch").value,
+      createSubDirectory: $("sub-dir").checked,
+      syncToGlobal: $("sync-to-global").checked
+    };
+  }
+  function fillSelect(sel, items, keepValue) {
+    const keep = keepValue || sel.value;
+    sel.innerHTML = "";
+    items.forEach((it) => {
+      const o = document.createElement("option");
+      o.value = it.id;
+      o.textContent = it.name;
+      sel.appendChild(o);
+    });
+    if (keep && items.some((it) => it.id === keep)) sel.value = keep;
+  }
+
+  $("show-tokens").addEventListener("change", toggleTokens);
+  $("verify-btn").addEventListener("click", () => {
+    const d = collect();
+    if (!d.serverUrl) { applyVerifyState("err", boot.verifyEnterUrl); return; }
+    if (!d.apiToken && $("api-token").dataset.stored !== "1") { applyVerifyState("err", boot.verifyEnterToken); return; }
+    applyVerifyState("busy", boot.verifying);
+    $("verify-btn").disabled = true;
+    post({ op: "settings-verify", serverUrl: d.serverUrl, apiToken: d.apiToken, syncToGlobal: d.syncToGlobal });
+  });
+  $("apply-btn").addEventListener("click", () => { post({ op: "settings-save", ...collect() }); });
+  $("cancel-btn").addEventListener("click", () => { post({ op: "settings-reload" }); });
+  $("create-ws").addEventListener("click", () => {
+    const name = prompt(boot.workspaceName);
+    if (name && name.trim()) post({ op: "settings-create-workspace", name: name.trim() });
+  });
+  $("create-br").addEventListener("click", () => {
+    const name = prompt(boot.branchName);
+    if (name && name.trim()) post({ op: "settings-create-branch", name: name.trim() });
+  });
+  $("auto-publish-pr").addEventListener("change", () => {
+    $("pr-target-branch").disabled = !$("auto-publish-pr").checked;
+  });
+
+  window.openidea.onMessage(function (raw) {
+    let m; try { m = typeof raw === "string" ? JSON.parse(raw) : raw; } catch (e) { return; }
+    if (!m || !m.op) return;
+    if (m.op === "settings-state") {
+      const s = m.state || {};
+      $("server-url").value = s.serverUrl || "";
+      $("api-token").value = "";
+      $("api-token").type = "password";
+      $("api-token").dataset.stored = s.hasToken ? "1" : "0";
+      $("api-token").placeholder = s.hasToken ? boot.tokenStored : boot.tokenEmpty;
+      $("instance-id").value = s.instanceId || "";
+      $("language").value = s.language || "";
+      $("log-level").value = s.logLevel || "";
+      $("auto-publish-pr").checked = !!s.autoPublishPr;
+      $("pr-target-branch").disabled = !s.autoPublishPr;
+      $("sub-dir").checked = s.createSubDirectory !== false;
+      if (typeof s.prTargetBranchId === "string") {
+        const has = Array.from($("pr-target-branch").options).some((o) => o.value === s.prTargetBranchId);
+        if (!has && s.prTargetBranchId) {
+          const o = document.createElement("option");
+          o.value = s.prTargetBranchId; o.textContent = s.prTargetBranchId;
+          $("pr-target-branch").appendChild(o);
+        }
+        $("pr-target-branch").value = s.prTargetBranchId || "";
+      }
+    } else if (m.op === "settings-targets") {
+      fillSelect($("workspace"), m.workspaces || [], m.workspaceId);
+      fillSelect($("branch"), m.branches || [], m.branchId);
+      fillSelect($("pr-target-branch"), m.branches || [], m.prTargetBranchId);
+    } else if (m.op === "settings-verify-result") {
+      $("verify-btn").disabled = false;
+      applyVerifyState(m.ok ? "ok" : "err", m.text || "");
+    } else if (m.op === "settings-saved") {
+      applyVerifyState("ok", m.text || "");
+    } else if (m.op === "settings-error") {
+      $("verify-btn").disabled = false;
+      applyVerifyState("err", m.text || "");
+    }
+  });
+
+  post({ op: "settings-ready" });
+})();
+"#;
+
+/// 组装设置面板的 HTML body。
+pub fn settings_document(boot_json: &str, labels: &crate::views::i18n::Labels, theme: &str) -> String {
     format!(
         r#"<!doctype html>
 <html data-theme="{theme}">
@@ -802,25 +759,105 @@ pub fn search_document(labels_json: &str, labels: &crate::views::i18n::Labels, t
 </style>
 </head>
 <body>
-<div id="backdrop">
-  <div id="shell">
-    <div class="bar">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.6 10.6 L14.2 14.2"/></svg>
-      <input type="text" id="q" autocomplete="off" spellcheck="false" placeholder="{search_placeholder}">
-      <span class="cat">{search_title}</span>
+<div class="pad">
+  <div class="group">
+    <div class="hdr">{group_server}</div>
+    <div class="row">
+      <label class="lbl" for="server-url">{server_url}</label>
+      <div class="ctl"><input type="text" id="server-url" autocomplete="off" spellcheck="false"></div>
     </div>
-    <div class="options">
-      <label><input type="checkbox" id="opt-module"> {search_limit_module}</label>
-      <label><input type="checkbox" id="opt-case"> {search_case_sensitive}</label>
-      <label><input type="checkbox" id="opt-words"> {search_word_match}</label>
-      <label><input type="checkbox" id="opt-order" checked> {search_ignore_order}</label>
+    <div class="row">
+      <label class="lbl" for="api-token">{api_token}</label>
+      <div class="ctl"><input type="password" id="api-token" autocomplete="off" spellcheck="false"></div>
     </div>
-    <div id="list"></div>
-    <div class="statusbar">
-      <span id="search-status"></span>
-      <span class="hints">{search_navigate_hint} · {search_history_hint}</span>
+    <div class="row">
+      <label class="lbl" for="instance-id">{instance_id}</label>
+      <div class="ctl"><input type="text" id="instance-id" readonly></div>
     </div>
+    <div class="row">
+      <label class="lbl"></label>
+      <div class="ctl"><label class="inline-check"><input type="checkbox" id="show-tokens"> {show_tokens}</label></div>
+    </div>
+    <div class="comment">{show_tokens_comment}</div>
+    <div class="row">
+      <label class="lbl"></label>
+      <div class="ctl">
+        <label class="inline-check"><input type="checkbox" id="sync-to-global"> {sync_to_global}</label>
+        <button id="verify-btn">{verify}</button>
+        <span id="verify-status" class="status"></span>
+      </div>
+    </div>
+    <div class="comment">{sync_to_global_comment}</div>
   </div>
+
+  <div class="group">
+    <div class="hdr">{group_target}</div>
+    <div class="row">
+      <label class="lbl" for="workspace">{workspace}</label>
+      <div class="ctl"><select id="workspace"></select><button id="create-ws">{create_workspace}</button></div>
+    </div>
+    <div class="row">
+      <label class="lbl" for="branch">{branch}</label>
+      <div class="ctl"><select id="branch"></select><button id="create-br">{create_branch}</button></div>
+    </div>
+    <div class="comment">{target_comment}</div>
+  </div>
+
+  <div class="group">
+    <div class="hdr">{group_pr}</div>
+    <div class="row">
+      <label class="lbl"></label>
+      <div class="ctl"><label class="inline-check"><input type="checkbox" id="auto-publish-pr"> {auto_publish_pr}</label></div>
+    </div>
+    <div class="comment">{auto_publish_pr_comment}</div>
+    <div class="row">
+      <label class="lbl" for="pr-target-branch">{pr_target_branch}</label>
+      <div class="ctl"><select id="pr-target-branch" disabled></select></div>
+    </div>
+    <div class="comment">{pr_comment}</div>
+  </div>
+
+  <div class="group">
+    <div class="hdr">{group_language}</div>
+    <div class="row">
+      <label class="lbl" for="language">{language}</label>
+      <div class="ctl"><select id="language">
+        <option value="">{use_global_default}</option>
+        <option value="en">English</option>
+        <option value="zh">中文</option>
+      </select></div>
+    </div>
+    <div class="comment">{language_comment}</div>
+  </div>
+
+  <div class="group">
+    <div class="hdr">{group_logging}</div>
+    <div class="row">
+      <label class="lbl" for="log-level">{log_level}</label>
+      <div class="ctl"><select id="log-level">
+        <option value="">{use_global_default}</option>
+        <option value="DEBUG">DEBUG</option>
+        <option value="INFO">INFO</option>
+        <option value="WARN">WARN</option>
+        <option value="ERROR">ERROR</option>
+      </select></div>
+    </div>
+    <div class="comment">{logging_comment}</div>
+    <div class="row">
+      <label class="lbl"></label>
+      <div class="ctl"><label class="inline-check"><input type="checkbox" id="sub-dir"> {subdir}</label></div>
+    </div>
+    <div class="comment">{subdir_comment}</div>
+  </div>
+
+  <div class="group">
+    <div class="hdr">{group_note}</div>
+    <div class="comment" style="margin-left:0">{note}</div>
+  </div>
+</div>
+<div class="footer">
+  <button id="apply-btn" class="primary">{apply}</button>
+  <button id="cancel-btn">{cancel}</button>
 </div>
 <script>
 window.__MYHOPE__ = {boot};
@@ -829,17 +866,42 @@ window.__MYHOPE__ = {boot};
 </body>
 </html>
 "#,
-        css = SEARCH_CSS,
+        css = SETTINGS_CSS,
         theme = theme,
-        boot = safe_script_json(labels_json),
-        js = SEARCH_JS,
-        search_title = labels.search_title,
-        search_placeholder = labels.search_placeholder,
-        search_limit_module = labels.search_limit_module,
-        search_case_sensitive = labels.search_case_sensitive,
-        search_word_match = labels.search_word_match,
-        search_ignore_order = labels.search_ignore_order,
-        search_navigate_hint = labels.search_navigate_hint,
-        search_history_hint = labels.search_history_hint,
+        boot = safe_script_json(boot_json),
+        js = SETTINGS_JS,
+        group_server = labels.settings_group_server,
+        server_url = labels.settings_server_url,
+        api_token = labels.settings_api_token,
+        instance_id = labels.settings_instance_id,
+        show_tokens = labels.settings_show_tokens,
+        show_tokens_comment = labels.settings_show_tokens_comment,
+        sync_to_global = labels.settings_sync_to_global,
+        verify = labels.settings_verify,
+        sync_to_global_comment = labels.settings_sync_to_global_comment,
+        group_target = labels.settings_group_target,
+        workspace = labels.settings_workspace,
+        branch = labels.settings_branch,
+        create_workspace = labels.settings_create_workspace,
+        create_branch = labels.settings_create_branch,
+        target_comment = labels.settings_target_comment,
+        group_pr = labels.settings_group_pr,
+        auto_publish_pr = labels.settings_auto_publish_pr,
+        auto_publish_pr_comment = labels.settings_auto_publish_pr_comment,
+        pr_target_branch = labels.settings_pr_target_branch,
+        pr_comment = labels.settings_pr_comment,
+        group_language = labels.settings_group_language,
+        language = labels.settings_language,
+        language_comment = labels.settings_language_comment,
+        use_global_default = labels.settings_use_global_default,
+        group_logging = labels.settings_group_logging,
+        log_level = labels.settings_log_level,
+        logging_comment = labels.settings_logging_comment,
+        subdir = labels.settings_subdir,
+        subdir_comment = labels.settings_subdir_comment,
+        group_note = labels.settings_group_note,
+        note = labels.settings_note,
+        apply = labels.settings_apply,
+        cancel = labels.settings_cancel,
     )
 }

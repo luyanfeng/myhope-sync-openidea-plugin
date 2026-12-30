@@ -23,7 +23,7 @@ pub mod store;
 use std::collections::{BTreeMap, BTreeSet};
 
 use openidea_plugin::{
-    Appearance, Error, FileDialog, FileFilter, Invocation, NotificationLevel, PickItem, PickPage,
+    Appearance, Error, FileDialog, FileFilter, Invocation, NotificationLevel, PickItem,
     host,
     views::{Body, View, ViewEvent, Viewport, Views},
 };
@@ -42,12 +42,10 @@ use crate::views::search::{SearchHit, SearchOptions, SEARCH_PAGE_SIZE, search_sc
 
 /// 工具窗口面板的 view id（plugin.toml `[[contributes.views]]`）。
 pub const PANEL_VIEW: &str = "myhope-panel";
-/// 全局搜索的 view id。
-pub const SEARCH_VIEW: &str = "myhope-search";
-
-/// 浮动端点搜索（`pick_search`）的分页大小与初始建议数量。
-const PICK_SEARCH_PAGE: usize = 50;
-const PICK_SEARCH_INITIAL: usize = 50;
+/// 全局搜索弹窗的 dialog id（plugin.toml `[[contributes.dialogs]]`）。
+pub const SEARCH_VIEW: &str = "myhope-search-dialog";
+/// 设置面板的 view id（复刻旧插件 ProjectAppSettingsConfigurable 的自绘设置页）。
+pub const SETTINGS_VIEW: &str = "myhope-settings";
 
 /// 工具窗口初始状态文案与其状态。
 #[derive(Debug)]
@@ -212,18 +210,24 @@ impl MyHopeViews {
         Ok(View::new(Body::Html(assets::panel_document(&boot, &labels, Self::theme()))))
     }
 
-    /// 渲染全局搜索视图（初始帧只有空列表与搜索框）。
-    fn render_search(&self) -> Result<View, Error> {
+    /// 渲染设置面板（自绘表单，复刻旧插件设置页布局）。数据由页面 `settings-ready`
+    /// 消息回推；此帧只带静态文案，避免在渲染调用里读配置/发网络请求。
+    fn render_settings(&self) -> Result<View, Error> {
         let labels = self.labels();
-        let boot = serde_json::to_string(&SearchBootLabels {
-            search_type_to_search: labels.search_type_to_search,
-            search_no_match: labels.search_no_match,
-            search_load_more: labels.search_load_more,
-            search_history_hint: labels.search_history_hint,
-            search_navigate_hint: labels.search_navigate_hint,
+        let boot = serde_json::to_string(&SettingsBootLabels {
+            token_stored: labels.settings_token_stored,
+            token_empty: labels.settings_token_empty,
+            verify_enter_url: labels.settings_verify_enter_url,
+            verify_enter_token: labels.settings_verify_enter_token,
+            verifying: labels.settings_verify_verifying,
+            verify_success: labels.settings_verify_success,
+            verify_bound: labels.settings_verify_bound,
+            verify_not_bound: labels.settings_verify_not_bound,
+            workspace_name: labels.settings_workspace_name,
+            branch_name: labels.settings_branch_name,
         })
-        .map_err(|e| format!("serialize search labels: {e}"))?;
-        Ok(View::new(Body::Html(assets::search_document(&boot, &labels, Self::theme()))))
+        .map_err(|e| format!("serialize settings labels: {e}"))?;
+        Ok(View::new(Body::Html(assets::settings_document(&boot, &labels, Self::theme()))))
     }
 
     /// 面板初始数据：行、列定义、已持久化的列布局/项目选择、状态栏与文案。
@@ -411,16 +415,22 @@ impl MyHopeViews {
             ClientMessage::SyncSelected => self.sync_checked_endpoints(),
             ClientMessage::CheckSync => self.check_scan_statuses(),
             ClientMessage::Export => self.export_to_csv(ctx),
-            // 打开 OpenIDEA 插件设置页（schema 生成：serverUrl/语言/日志/子目录/autoPR/PR 分支；
-            // 密钥在 IDE 凭据，同步目标走「目标」按钮）。
+            // 工具条「设置」：展开插件自绘设置面板（myhope-settings），复刻旧插件设置页。
             ClientMessage::Settings => {
-                host::open_settings(None)?;
+                host::reveal_view(SETTINGS_VIEW)?;
                 Ok(())
             }
-            // 搜索类消息不应到达面板，忽略即可。
-            ClientMessage::Search { .. }
+            // 搜索/设置面板的消息不应到达面板，忽略即可。
+            ClientMessage::SearchReady
+            | ClientMessage::Search { .. }
             | ClientMessage::More
-            | ClientMessage::History { .. } => Ok(()),
+            | ClientMessage::History { .. }
+            | ClientMessage::SettingsReady
+            | ClientMessage::SettingsReload
+            | ClientMessage::SettingsSave { .. }
+            | ClientMessage::SettingsVerify { .. }
+            | ClientMessage::SettingsCreateWorkspace { .. }
+            | ClientMessage::SettingsCreateBranch { .. } => Ok(()),
         }
     }
 
@@ -701,21 +711,27 @@ impl MyHopeViews {
         Ok(())
     }
 
-    /// 对应「文件保存/内容变化」事件：重新扫描工程并刷新两个视图。
+    /// 对应「文件保存/内容变化」事件：重新扫描工程并刷新面板。
     ///
-    /// 由 [crate::Main] 的事件挂在 `activate` 订阅的 FileSaved/FilesChanged 后调用。
+    /// 搜索弹窗每次打开都会重新扫描，无需这里刷新（dialog 是静态页，刷新只会
+    /// 重载 frame 而无意义）。
     pub fn refresh_after_project_change(&mut self, ctx: &Invocation) -> Result<(), Error> {
         if let Some(project) = ctx.project() {
             let root = project.root()?;
             self.scan_project(&project, &root)?;
         }
         host::refresh_view(PANEL_VIEW);
-        host::refresh_view(SEARCH_VIEW);
         Ok(())
     }
 
     fn handle_search(&mut self, message: ClientMessage, ctx: &Invocation) -> Result<(), Error> {
         match message {
+            ClientMessage::SearchReady => {
+                self.post_search_boot()?;
+                // 弹窗打开即扫描（与旧插件一致：输入即搜；但先确保扫描缓存可用）
+                let _ = self.ensure_scan(ctx)?;
+                Ok(())
+            }
             ClientMessage::Search { query, case_sensitive, word_match, ignore_order, module_only } => {
                 let _ = self.ensure_scan(ctx)?;
                 let labels = self.labels();
@@ -792,7 +808,13 @@ impl MyHopeViews {
             | ClientMessage::SyncSelected
             | ClientMessage::CheckSync
             | ClientMessage::Export
-            | ClientMessage::Settings => Ok(()),
+            | ClientMessage::Settings
+            | ClientMessage::SettingsReady
+            | ClientMessage::SettingsReload
+            | ClientMessage::SettingsSave { .. }
+            | ClientMessage::SettingsVerify { .. }
+            | ClientMessage::SettingsCreateWorkspace { .. }
+            | ClientMessage::SettingsCreateBranch { .. } => Ok(()),
         }
     }
 
@@ -811,77 +833,265 @@ impl MyHopeViews {
         Ok(())
     }
 
-    /// 浮动端点搜索（OpenIDEA 原生 `pick_search` 浮层弹窗）。
-    ///
-    /// Ctrl+\ 触发的「接口搜索」：在编辑器上方弹出原生可搜索选择器，输入即过滤、
-    /// Enter 选中直接跳源码、Esc 关闭。OpenIDEA 没有自定义 HTML 浮动视图能力，浮动
-    /// 弹窗只能用宿主原生 pick_search；label+description 两行呈现端点信息。
-    /// 搜索读整个工程的扫描结果：仍在 60s 任务预算内执行（同面板扫描策略）。
-    pub fn pick_endpoint_search(&mut self, ctx: &Invocation) -> Result<(), Error> {
-        let _ = self.ensure_scan(ctx)?;
-        let Some(scan) = self.scan.as_ref() else {
-            let labels = self.labels();
-            host::notify(NotificationLevel::Warning, "MyHope Sync", labels.no_project);
-            return Ok(());
+    /// 搜索弹窗 boot：向静态页下发当前语言文案（页面骨架预置占位符，收到后填充）。
+    fn post_search_boot(&self) -> Result<(), Error> {
+        let labels = self.labels();
+        let message = SearchBootMessage {
+            op: "boot",
+            labels: SearchBootLabels {
+                search_title: labels.search_title,
+                search_placeholder: labels.search_placeholder,
+                search_type_to_search: labels.search_type_to_search,
+                search_no_match: labels.search_no_match,
+                search_load_more: labels.search_load_more,
+                search_history_hint: labels.search_history_hint,
+                search_navigate_hint: labels.search_navigate_hint,
+                search_limit_module: labels.search_limit_module,
+                search_case_sensitive: labels.search_case_sensitive,
+                search_word_match: labels.search_word_match,
+                search_ignore_order: labels.search_ignore_order,
+            },
         };
-        let options = SearchOptions::default();
-        let build_item = |group: &ControllerGroup, endpoint: &SpringEndpoint| PickItem {
-            key: endpoint_key(group, endpoint),
-            label: format!("{} {}", endpoint.http_method.as_str(), endpoint.full_path),
-            description: Some(format!(
-                "{} · {}",
-                search::abbreviate_controller_name(&group.controller_qualified_name),
-                endpoint.method_name
-            )),
-        };
-        let initial: Vec<PickItem> = scan
-            .groups
-            .iter()
-            .flat_map(|g| g.endpoints.iter().map(move |e| build_item(g, e)))
-            .take(PICK_SEARCH_INITIAL)
-            .collect();
+        let json = serde_json::to_string(&message).map_err(|e| Error::from(format!("serialize search boot: {e}")))?;
+        host::post_view_message(SEARCH_VIEW, &json)?;
+        Ok(())
+    }
 
-        let chosen = host::pick_search(
-            self.labels().search_title,
-            &initial,
-            false,
-            |query: &str, cursor: Option<&str>| {
-                let raw = query.trim();
-                let start: usize = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
-                let mut seen = 0usize;
-                let mut items = Vec::new();
-                let mut next: Option<String> = None;
-                'pages: for group in &scan.groups {
-                    for endpoint in &group.endpoints {
-                        if !raw.is_empty()
-                            && !search::match_query(
-                                &search::build_search_text(group, endpoint),
-                                raw,
-                                &options,
-                            )
-                        {
-                            continue;
-                        }
-                        if seen < start {
-                            seen += 1;
-                            continue;
-                        }
-                        if items.len() >= PICK_SEARCH_PAGE {
-                            next = Some(seen.to_string());
-                            break 'pages;
-                        }
-                        items.push(build_item(group, endpoint));
-                        seen += 1;
+    // ====================================================================
+    //  设置面板（myhope-settings）
+    // ====================================================================
+
+    /// 处理设置面板消息。页面只发意图，配置读写与网络请求都在这里执行。
+    fn handle_settings(&mut self, message: ClientMessage, _ctx: &Invocation) -> Result<(), Error> {
+        match message {
+            ClientMessage::SettingsReady | ClientMessage::SettingsReload => {
+                self.post_settings_state()?;
+                // 已绑定才自动加载目标列表（对齐旧插件：验证连接后再加载）
+                if !settings::access_instance_id().is_empty() && !settings::user_app_id().is_empty() {
+                    if let Err(e) = self.post_settings_targets() {
+                        self.post_settings_error(&e.to_string())?;
                     }
                 }
-                Ok(PickPage { items, next })
+                Ok(())
+            }
+            ClientMessage::SettingsSave {
+                server_url,
+                api_token,
+                language,
+                log_level,
+                workspace_id,
+                branch_id,
+                branch_name,
+                auto_publish_pr,
+                pr_target_branch_id,
+                create_sub_directory,
+                sync_to_global,
+            } => {
+                let result = (|| -> Result<(), String> {
+                    settings::set_server_url(&server_url, sync_to_global)?;
+                    if !api_token.trim().is_empty() {
+                        settings::set_api_token(api_token.trim())?;
+                    }
+                    settings::set_language(&language, sync_to_global)?;
+                    settings::set_log_level(&log_level, sync_to_global)?;
+                    settings::set_auto_publish_pr(auto_publish_pr, sync_to_global)?;
+                    settings::set_pr_target_branch_id(&pr_target_branch_id, sync_to_global)?;
+                    settings::set_create_sub_directory(create_sub_directory, sync_to_global)?;
+                    // 同步目标始终写项目级（工作空间/分支按工程隔离）
+                    settings::set_project_workspace_id(&workspace_id);
+                    settings::set_project_branch_id(&branch_id);
+                    if !branch_name.is_empty() {
+                        settings::set_project_branch_name(&branch_name);
+                    }
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => self.post_settings_saved(self.labels().settings_verify_success),
+                    Err(e) => self.post_settings_error(&e),
+                }
+            }
+            ClientMessage::SettingsVerify { server_url, api_token, sync_to_global } => {
+                self.verify_settings(&server_url, &api_token, sync_to_global)
+            }
+            ClientMessage::SettingsCreateWorkspace { name } => self.create_workspace_from_settings(&name),
+            ClientMessage::SettingsCreateBranch { name } => self.create_branch_from_settings(&name),
+            _ => Ok(()),
+        }
+    }
+
+    /// 回推当前配置给设置面板。
+    fn post_settings_state(&self) -> Result<(), Error> {
+        let state = SettingsStateMessage {
+            op: "settings-state",
+            state: SettingsStatePayload {
+                server_url: settings::server_url(),
+                has_token: settings::has_api_token(),
+                instance_id: settings::get_or_create_instance_id(),
+                language: settings::layered_language_or_global(),
+                log_level: settings::layered_log_level_or_global(),
+                workspace_id: settings::project_workspace_id(),
+                branch_id: settings::project_branch_id(),
+                auto_publish_pr: settings::auto_publish_pr(),
+                pr_target_branch_id: settings::pr_target_branch_id(),
+                create_sub_directory: settings::create_sub_directory(),
             },
-        )?;
-        if let Some(keys) = chosen {
-            if let Some(key) = keys.into_iter().next() {
-                self.open_source(&key)?;
+        };
+        self.post_settings_json(&state)
+    }
+
+    /// 拉取并把工作空间/分支列表回推给设置面板（需已绑定）。
+    fn post_settings_targets(&self) -> Result<(), Error> {
+        let mut client = service::build_client().map_err(|e| Error::from(e))?;
+        let (acc, app) = service::resolve_client_binding(&mut client).map_err(Error::from)?;
+        let workspaces = client
+            .list_workspaces(&acc, &app)
+            .map_err(|e| Error::from(format!("获取工作空间失败: {}", e.message)))?;
+        let branches = client
+            .list_branches(&acc, &app, 1, 100)
+            .map_err(|e| Error::from(format!("获取分支失败: {}", e.message)))?;
+        let ws_items: Vec<SettingsOption> =
+            workspaces.iter().map(|w| SettingsOption { id: w.id.clone(), name: w.name.clone() }).collect();
+        let br_items: Vec<SettingsOption> =
+            branches.iter().map(|b| SettingsOption { id: b.id.clone(), name: b.name.clone() }).collect();
+        let message = SettingsTargetsMessage {
+            op: "settings-targets",
+            workspaces: &ws_items,
+            branches: &br_items,
+            workspace_id: settings::project_workspace_id(),
+            branch_id: settings::project_branch_id(),
+            pr_target_branch_id: settings::pr_target_branch_id(),
+        };
+        self.post_settings_json(&message)
+    }
+
+    /// 校验 Token 并建立绑定（对齐旧插件 verifyTokens：tokenInfo → 未绑定则 bind → 写回）。
+    /// 结果以 `settings-verify-result` 回推，含成功/失败的明确文案。
+    fn verify_settings(&mut self, server_url: &str, api_token: &str, sync_to_global: bool) -> Result<(), Error> {
+        let labels = self.labels();
+        if server_url.trim().is_empty() {
+            return self.post_verify_result(false, labels.settings_verify_enter_url);
+        }
+        if api_token.trim().is_empty() && !settings::has_api_token() {
+            return self.post_verify_result(false, labels.settings_verify_enter_token);
+        }
+        // 表单里的新值先落地（未改动则沿用已存值/占位符）
+        if let Err(e) = settings::set_server_url(server_url, sync_to_global) {
+            return self.post_verify_result(false, &e);
+        }
+        if !api_token.trim().is_empty() {
+            if let Err(e) = settings::set_api_token(api_token.trim()) {
+                return self.post_verify_result(false, &e);
             }
         }
+        let mut client = match service::build_client() {
+            Ok(c) => c,
+            Err(e) => return self.post_verify_result(false, &e),
+        };
+        match service::resolve_client_binding(&mut client) {
+            Ok((acc, app)) => {
+                let text = format!("{}  access_instance_id={acc}, user_app_id={app}", labels.settings_verify_success);
+                self.post_verify_result(true, &text)?;
+                // 绑定成功 → 自动加载同步目标下拉（对齐旧插件 reloadTargetsAsync）
+                if let Err(e) = self.post_settings_targets() {
+                    self.post_settings_error(&e.to_string())?;
+                }
+                Ok(())
+            }
+            Err(e) => self.post_verify_result(false, &e),
+        }
+    }
+
+    /// 新建工作空间（对齐旧插件 onCreateWorkspace：需已绑定，id 由名称派生）。
+    fn create_workspace_from_settings(&mut self, name: &str) -> Result<(), Error> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(());
+        }
+        let result = (|| -> Result<(), String> {
+            let mut client = service::build_client()?;
+            let (acc, app) = service::resolve_client_binding(&mut client)?;
+            let user_id = settings::get_or_create_myhope_user_id();
+            let id = crate::sync::model::generate_entity_id("ws", name);
+            client
+                .create_workspace(&acc, &app, &id, name, &user_id)
+                .map_err(|e| format!("创建失败: {}", e.message))?;
+            settings::set_project_workspace_id(&id);
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                // 创建成功后刷新下拉
+                if let Err(e) = self.post_settings_targets() {
+                    self.post_settings_error(&e.to_string())?;
+                }
+                Ok(())
+            }
+            Err(e) => self.post_settings_error(&e),
+        }
+    }
+
+    /// 新建分支（对齐旧插件 onCreateBranch：需已选工作空间，id 由名称派生）。
+    fn create_branch_from_settings(&mut self, name: &str) -> Result<(), Error> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(());
+        }
+        let workspace_id = settings::project_workspace_id();
+        if workspace_id.is_empty() {
+            return self.post_settings_error("请先选择工作空间");
+        }
+        let result = (|| -> Result<(), String> {
+            let mut client = service::build_client()?;
+            let (acc, app) = service::resolve_client_binding(&mut client)?;
+            let id = crate::sync::model::generate_entity_id("br", name);
+            client
+                .create_branch(&acc, &app, &workspace_id, &id, name, "private", None)
+                .map_err(|e| format!("创建失败: {}", e.message))?;
+            settings::set_project_branch_id(&id);
+            settings::set_project_branch_name(name);
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                if let Err(e) = self.post_settings_targets() {
+                    self.post_settings_error(&e.to_string())?;
+                }
+                Ok(())
+            }
+            Err(e) => self.post_settings_error(&e),
+        }
+    }
+
+    fn post_verify_result(&self, ok: bool, text: &str) -> Result<(), Error> {
+        let message = SettingsVerifyResult { op: "settings-verify-result", ok, text };
+        self.post_settings_json(&message)
+    }
+
+    fn post_settings_saved(&self, text: &str) -> Result<(), Error> {
+        let message = SettingsSavedMessage { op: "settings-saved", text };
+        self.post_settings_json(&message)
+    }
+
+    fn post_settings_error(&self, text: &str) -> Result<(), Error> {
+        let message = SettingsErrorMessage { op: "settings-error", text };
+        self.post_settings_json(&message)
+    }
+
+    fn post_settings_json<T: Serialize>(&self, message: &T) -> Result<(), Error> {
+        let json = serde_json::to_string(message).map_err(|e| Error::from(format!("serialize settings message: {e}")))?;
+        host::post_view_message(SETTINGS_VIEW, &json)?;
+        Ok(())
+    }
+
+    /// 打开全局搜索弹窗（`myhope-search-dialog`，Search Everywhere 式浮层）。
+    ///
+    /// dialog 页面是包内静态 `web/search.html`：打开即保活。页面就绪后发
+    /// `search-ready`，Rust 回推当前语言文案并做后台扫描；随后的过滤/分页/
+    /// 历史回溯都走 `handle_search`。相比被替换的原生 `pick_search`，
+    /// 视觉与交互（回车跳源码、上下选择、Alt+A 历史、点外部关闭）对齐旧插件。
+    pub fn reveal_search(&self) -> Result<(), Error> {
+        // 扫描在页面就绪（SearchReady）时执行，这里只负责弹起浮层。
+        host::reveal_view(SEARCH_VIEW)?;
         Ok(())
     }
 }
@@ -933,7 +1143,8 @@ impl Views for MyHopeViews {
     fn render(&mut self, view: &str, _viewport: Option<Viewport>, ctx: &Invocation) -> Result<View, Error> {
         match view {
             PANEL_VIEW => self.render_panel(ctx),
-            SEARCH_VIEW => self.render_search(),
+            SETTINGS_VIEW => self.render_settings(),
+            // 搜索弹窗是静态页（web/search.html），宿主不调用 Dialog 的 render。
             other => Err(Error::from(format!("unknown view: {other}"))),
         }
     }
@@ -947,6 +1158,7 @@ impl Views for MyHopeViews {
         match view {
             PANEL_VIEW => self.handle_panel(message, ctx),
             SEARCH_VIEW => self.handle_search(message, ctx),
+            SETTINGS_VIEW => self.handle_settings(message, ctx),
             _ => Ok(()),
         }
     }
@@ -1025,14 +1237,27 @@ struct PanelBoot<'a> {
     labels: PanelBootLabels<'a>,
 }
 
-/// 搜索视图 boot 的文案。
+/// 搜索弹窗 boot 的文案（页面骨架占位符等待填充）。
+#[derive(Serialize)]
+struct SearchBootMessage<'a> {
+    op: &'static str,
+    labels: SearchBootLabels<'a>,
+}
+
+/// 搜索弹窗占位文案字段（与 `web/search.html` 的 boot.labels 一一对应）。
 #[derive(Serialize)]
 struct SearchBootLabels<'a> {
+    search_title: &'a str,
+    search_placeholder: &'a str,
     search_type_to_search: &'a str,
     search_no_match: &'a str,
     search_load_more: &'a str,
     search_history_hint: &'a str,
     search_navigate_hint: &'a str,
+    search_limit_module: &'a str,
+    search_case_sensitive: &'a str,
+    search_word_match: &'a str,
+    search_ignore_order: &'a str,
 }
 
 /// 推给搜索视图的一页结果消息。
@@ -1046,6 +1271,88 @@ struct ResultsMessage<'a> {
     total: usize,
     #[serde(rename = "hasMore")]
     has_more: bool,
+}
+
+// ---- 设置面板消息（camelCase 与 JS 对齐）----
+
+/// 设置面板 boot 的文案。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsBootLabels<'a> {
+    token_stored: &'a str,
+    token_empty: &'a str,
+    verify_enter_url: &'a str,
+    verify_enter_token: &'a str,
+    verifying: &'a str,
+    verify_success: &'a str,
+    verify_bound: &'a str,
+    verify_not_bound: &'a str,
+    workspace_name: &'a str,
+    branch_name: &'a str,
+}
+
+/// 设置面板初始状态负载。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsStatePayload {
+    server_url: String,
+    has_token: bool,
+    instance_id: String,
+    language: String,
+    log_level: String,
+    workspace_id: String,
+    branch_id: String,
+    auto_publish_pr: bool,
+    pr_target_branch_id: String,
+    create_sub_directory: bool,
+}
+
+/// `settings-state` 消息。
+#[derive(Serialize)]
+struct SettingsStateMessage {
+    op: &'static str,
+    state: SettingsStatePayload,
+}
+
+/// 工作空间/分支下拉项。
+#[derive(Serialize)]
+struct SettingsOption {
+    id: String,
+    name: String,
+}
+
+/// `settings-targets` 消息。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsTargetsMessage<'a> {
+    op: &'static str,
+    workspaces: &'a [SettingsOption],
+    branches: &'a [SettingsOption],
+    workspace_id: String,
+    branch_id: String,
+    pr_target_branch_id: String,
+}
+
+/// `settings-verify-result` 消息。
+#[derive(Serialize)]
+struct SettingsVerifyResult<'a> {
+    op: &'static str,
+    ok: bool,
+    text: &'a str,
+}
+
+/// `settings-saved` 消息。
+#[derive(Serialize)]
+struct SettingsSavedMessage<'a> {
+    op: &'static str,
+    text: &'a str,
+}
+
+/// `settings-error` 消息。
+#[derive(Serialize)]
+struct SettingsErrorMessage<'a> {
+    op: &'static str,
+    text: &'a str,
 }
 
 // ========================================================================
@@ -1133,15 +1440,23 @@ public class UserController {
     }
 
     #[test]
-    fn renders_search_with_labels() {
-        let _host = mock_project();
+    fn search_ready_posts_boot_labels() {
+        let host = mock_project();
         let mut views = MyHopeViews::default();
-        let view = views.render(SEARCH_VIEW, None, &_host.invocation()).unwrap();
-        let Body::Html(html) = view.body else { panic!("expected Html body") };
-        assert!(html.contains("opt-module"));
-        assert!(html.contains("opt-case"));
-        assert!(html.contains("id=\"q\""));
-        assert!(html.contains("__MYHOPE__"));
+        let invocation = host.invocation();
+        // 弹窗页面就绪：应回推 boot 文案（含搜索框占位符/keyboard 提示）。
+        views.handle_search(ClientMessage::SearchReady, &invocation).unwrap();
+        let messages = host.view_messages();
+        let boot = messages
+            .iter()
+            .find(|(view, m)| view == SEARCH_VIEW && m.contains("\"op\":\"boot\""))
+            .map(|(_, m)| m.clone())
+            .expect("boot posted");
+        let value: serde_json::Value = serde_json::from_str(&boot).unwrap();
+        assert!(value["labels"].get("search_title").is_some());
+        assert!(value["labels"].get("search_placeholder").is_some());
+        // 就绪即触发后台扫描（打开即可浏览）
+        assert!(views.scan.is_some());
     }
 
     #[test]
@@ -1200,24 +1515,12 @@ public class UserController {
     }
 
     #[test]
-    fn pick_endpoint_search_opens_chosen_source() {
+    fn reveal_search_opens_dialog() {
         let host = mock_project();
-        let mut views = MyHopeViews::default();
+        let views = MyHopeViews::default();
         let invocation = host.invocation();
-        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
-        let (key, method_name) = {
-            let scan = views.scan.as_ref().unwrap();
-            let group = &scan.groups[0];
-            (endpoint_key(group, &group.endpoints[0]), group.endpoints[0].method_name.clone())
-        };
-        // mock pick_search：先 queue 一次查询（初始加载），再让选择器返回该端点 key
-        host.queue_pick_query("", None);
-        host.answer_next_prompt(Some(&[&key]));
-        views.pick_endpoint_search(&invocation).unwrap();
-        assert_eq!(host.opened_locations().len(), 1, "应选中后跳转源码");
-        let (path, line, _col) = host.opened_locations()[0].clone();
-        assert!(path.ends_with("UserController.java"), "path: {path}");
-        assert_eq!(line, data::method_line(USER_CONTROLLER, &method_name));
+        views.reveal_search().unwrap();
+        assert!(host.revealed_views().contains(&SEARCH_VIEW.to_string()));
     }
 
     #[test]
@@ -1269,6 +1572,154 @@ public class UserController {
     }
 
     #[test]
+    fn settings_ready_posts_state_with_current_values() {
+        let host = mock_project_online();
+        host.set_setting("serverUrl", "\"https://myhope.example\"");
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.handle_settings(ClientMessage::SettingsReady, &invocation).unwrap();
+        let messages = host.view_messages();
+        let state_msg = messages
+            .iter()
+            .find(|(view, m)| view == SETTINGS_VIEW && m.contains("\"op\":\"settings-state\""))
+            .map(|(_, m)| m.clone())
+            .expect("settings-state posted");
+        let value: serde_json::Value = serde_json::from_str(&state_msg).unwrap();
+        assert_eq!(value["state"]["serverUrl"], "https://myhope.example");
+        assert_eq!(value["state"]["hasToken"], true);
+        assert!(value["state"]["language"].is_string());
+        assert!(value["state"]["logLevel"].is_string());
+    }
+
+    #[test]
+    fn settings_save_persists_fields_and_acknowledges() {
+        let host = mock_project_online();
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views
+            .handle_settings(
+                ClientMessage::SettingsSave {
+                    server_url: "https://saved.example".into(),
+                    api_token: "tok_new".into(),
+                    language: "zh-CN".into(),
+                    log_level: "DEBUG".into(),
+                    workspace_id: "ws_1".into(),
+                    branch_id: "br_1".into(),
+                    branch_name: "feature/x".into(),
+                    auto_publish_pr: true,
+                    pr_target_branch_id: "br_main".into(),
+                    create_sub_directory: false,
+                    sync_to_global: false,
+                },
+                &invocation,
+            )
+            .unwrap();
+        let messages = host.view_messages();
+        let saved = messages
+            .iter()
+            .find(|(view, m)| view == SETTINGS_VIEW && m.contains("\"op\":\"settings-saved\""))
+            .map(|(_, m)| m.clone())
+            .expect("settings-saved posted");
+        assert_eq!(saved, r#"{"op":"settings-saved","text":"连接成功"}"#);
+        assert_eq!(settings::server_url(), "https://saved.example");
+        assert_eq!(settings::layered_language_or_global(), "zh-CN");
+        assert_eq!(settings::layered_log_level_or_global(), "DEBUG");
+        assert_eq!(settings::project_workspace_id(), "ws_1");
+        assert_eq!(settings::project_branch_id(), "br_1");
+        assert_eq!(settings::auto_publish_pr(), true);
+    }
+
+    #[test]
+    fn settings_save_without_token_keeps_existing() {
+        let host = mock_project_online();
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        // api_token 为空串：不应覆盖已存令牌
+        views
+            .handle_settings(
+                ClientMessage::SettingsSave {
+                    server_url: "https://keep.example".into(),
+                    api_token: String::new(),
+                    language: "en".into(),
+                    log_level: "INFO".into(),
+                    workspace_id: String::new(),
+                    branch_id: String::new(),
+                    branch_name: String::new(),
+                    auto_publish_pr: false,
+                    pr_target_branch_id: String::new(),
+                    create_sub_directory: true,
+                    sync_to_global: false,
+                },
+                &invocation,
+            )
+            .unwrap();
+        assert!(settings::has_api_token(), "空 Token 不应清除已存令牌");
+    }
+
+    #[test]
+    fn settings_verify_success_returns_binding_and_saves() {
+        let host = mock_project_online();
+        host.on_fetch(|req| {
+            let is_bind = req.url.contains("/bind-myhope");
+            let body = if is_bind {
+                br#"{"ok":true,"access_instance_id":"acc_s","user_app_id":"app_s"}"#.to_vec()
+            } else {
+                br#"{"valid":false}"#.to_vec()
+            };
+            Ok(HttpResponse { status: 200, headers: vec![], body })
+        });
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views
+            .handle_settings(
+                ClientMessage::SettingsVerify {
+                    server_url: "https://verify.example".into(),
+                    api_token: "tok_v".into(),
+                    sync_to_global: false,
+                },
+                &invocation,
+            )
+            .unwrap();
+        let messages = host.view_messages();
+        let result = messages
+            .iter()
+            .find(|(view, m)| view == SETTINGS_VIEW && m.contains("\"op\":\"settings-verify-result\""))
+            .map(|(_, m)| m.clone())
+            .expect("verify-result posted");
+        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(value["ok"], true);
+        assert!(value["text"].as_str().unwrap().contains("acc_s"));
+        assert_eq!(settings::access_instance_id(), "acc_s");
+        assert_eq!(settings::user_app_id(), "app_s");
+    }
+
+    #[test]
+    fn settings_verify_empty_url_reports_validation_error() {
+        let host = mock_project_online();
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views
+            .handle_settings(
+                ClientMessage::SettingsVerify {
+                    server_url: "  ".into(),
+                    api_token: "tok_x".into(),
+                    sync_to_global: false,
+                },
+                &invocation,
+            )
+            .unwrap();
+        let messages = host.view_messages();
+        let result = messages
+            .iter()
+            .find(|(view, m)| view == SETTINGS_VIEW && m.contains("\"op\":\"settings-verify-result\""))
+            .map(|(_, m)| m.clone())
+            .expect("verify-result posted");
+        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(value["ok"], false);
+        assert!(value["text"].as_str().unwrap().contains("URL"));
+    }
+
+    #[test]
     fn search_flow_posts_paginated_results() {
         let host = mock_project();
         let mut views = MyHopeViews::default();
@@ -1285,7 +1736,11 @@ public class UserController {
         let value: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(value["op"], "results");
         assert_eq!(value["total"], 1);
-        assert_eq!(value["hits"][0]["http_method"], "GET");
+        assert_eq!(value["hits"][0]["httpMethod"], "GET");
+        // SearchHit 序列化为 camelCase，与页面 JS（h.lineHtml/h.subHtml）对齐
+        assert!(value["hits"][0]["lineHtml"].is_string(), "json: {json}");
+        assert!(value["hits"][0]["subHtml"].is_string(), "json: {json}");
+        assert!(!value["hits"][0].get("line_html").is_some());
     }
 
     #[test]

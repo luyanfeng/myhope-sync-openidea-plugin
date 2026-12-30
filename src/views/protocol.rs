@@ -57,6 +57,50 @@ pub enum ClientMessage {
         #[serde(default)]
         forward: bool,
     },
+    /// 搜索弹窗：页面就绪，请求 boot 文案。
+    SearchReady,
+    /// 设置面板：页面就绪，请求当前配置与目标列表。
+    SettingsReady,
+    /// 设置面板：重新加载配置。
+    SettingsReload,
+    /// 设置面板：保存表单。
+    SettingsSave {
+        #[serde(default)]
+        server_url: String,
+        #[serde(default)]
+        api_token: String,
+        #[serde(default)]
+        language: String,
+        #[serde(default)]
+        log_level: String,
+        #[serde(default)]
+        workspace_id: String,
+        #[serde(default)]
+        branch_id: String,
+        #[serde(default)]
+        branch_name: String,
+        #[serde(default)]
+        auto_publish_pr: bool,
+        #[serde(default)]
+        pr_target_branch_id: String,
+        #[serde(default = "default_true")]
+        create_sub_directory: bool,
+        #[serde(default)]
+        sync_to_global: bool,
+    },
+    /// 设置面板：校验 Token 并建立绑定。
+    SettingsVerify {
+        #[serde(default)]
+        server_url: String,
+        #[serde(default)]
+        api_token: String,
+        #[serde(default)]
+        sync_to_global: bool,
+    },
+    /// 设置面板：新建工作空间。
+    SettingsCreateWorkspace { name: String },
+    /// 设置面板：新建分支。
+    SettingsCreateBranch { name: String },
 }
 
 fn default_true() -> bool {
@@ -216,6 +260,7 @@ mod tests {
             parse_client_message(r#"{"op":"history","forward":true}"#),
             Some(ClientMessage::History { forward: true })
         );
+        assert_eq!(parse_client_message(r#"{"op":"search-ready"}"#), Some(ClientMessage::SearchReady));
     }
 
     #[test]

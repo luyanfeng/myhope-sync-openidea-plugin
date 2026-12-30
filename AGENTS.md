@@ -24,6 +24,8 @@ openidea-plugin link                   # 链接到 OpenIDEA 调试
   绑定 `X-API-Token` + `X-MyHope-Instance-ID`、三层隔离鉴权。
 - 同步状态以**服务端快照比对为准**（SYNCED/MODIFIED/UNSYNCED），不做本地 hash 式状态。
 - WEB 资源（html/css/js）与文案（中英文）内嵌在 `src/views/assets.rs` / `i18n.rs`，不建独立 web/locales 目录。
+- **例外**：搜索弹窗是 `[[contributes.dialogs]]`（平台要求 `web` 必填且必须是包内静态 `.html` 文件），
+  其页面壳位于 `web/search.html`（唯一静态文件）；Rust 侧逻辑/文案仍以此为准，页面只收 boot/结果消息。
 - 业务逻辑出错必抛/显式通知，不写降级/静默吞错。
 
 ## 需求规模与执行路径
