@@ -67,8 +67,8 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* ---- 表格 ---- */
 .tablewrap { flex: 1 1 auto; overflow: auto; position: relative; }
-/* fixed 布局下列宽由 <col>/首行 cell 决定；不能用 max-content（会被内容重算、拖拽失效），
-   表宽=列宽和，窄于容器时由 tablewrap 横向滚动 */
+/* fixed 布局下列宽由 <col>/首行 cell 决定；表宽必须显式 = 可见列宽之和（width:auto 会被内容重算、
+   拖拽设的宽不生效），由 JS updateTableWidth() 按当前列宽实时设置，故此处 width:auto 仅作首帧兜底 */
 table.grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: auto; }
 thead th {
   position: sticky; top: 0; z-index: 3;
@@ -332,8 +332,17 @@ pub const PANEL_JS: &str = r#"
   // ---- 排序 ----
   var headerRow = document.getElementById("headrow");
   var colGroup = document.getElementById("colgroup");
+  var gridTable = document.getElementById("grid");
   // 列宽（优先取用户已调整值）
   function colW(c) { return widths[c.id] || c.width; }
+  // 可见列宽之和（含 1px 边线）；table-layout:fixed 下表宽必须显式=该值和，
+  // 否则浏览器按内容重算列宽、拖拽不生效（见 assets.rs CSS 注释）
+  function visibleTotal() {
+    var total = 0;
+    for (var k = 0; k < columns.length; k++) { if (!hidden[columns[k].id]) total += colW(columns[k]) + 1; }
+    return total;
+  }
+  function updateTableWidth() { gridTable.style.width = visibleTotal() + "px"; }
   // sticky 左固定列的左偏移 = 其之前可见列的宽度和（含边框），供 col-index/col-check 左右滚动固定
   function leftOf(id) {
     var sum = 0;
@@ -378,29 +387,51 @@ pub const PANEL_JS: &str = r#"
         renderHeader(); render(); persistState();
       });
       var drag = el("div", "col-resize");
-      var startW = colW(c);
-      drag.addEventListener("mousedown", function (ev) {
+      // 拖拽调宽：Pointer Events 优先 + 指针捕获（保证按住移出 iframe/元素后事件仍持续送达，
+      // 兼容宿主 WebView 只派发 pointer 事件的环境）；Mouse 事件兜底（老内核无 Pointer Events）。
+      // 同一物理按下会同时触发 pointerdown+mousedown，用 _dragging 标志去重。
+      function startDrag(ev) {
+        if (drag._dragging) return;
         ev.preventDefault(); ev.stopPropagation();
+        drag._dragging = true;
         drag.classList.add("dragging");
+        var downX = ev.clientX, startW = colW(c);
+        var pid = null;
+        try {
+          if (ev.pointerId != null && drag.setPointerCapture) {
+            drag.setPointerCapture(ev.pointerId);
+            pid = ev.pointerId;
+          }
+        } catch (e) { /* 合成事件/无活跃指针时无捕获，退回 document 监听 */ }
         function move(me) {
-          var w = Math.max(c.min || 32, startW + me.clientX - ev.clientX);
+          var nw = Math.max(c.min || 32, Math.round(startW + me.clientX - downX));
           var col = colGroup.children[i];
-          if (col) col.style.width = w + "px";
-          th.style.width = w + "px";
-          setColWidth(c, Math.round(w));
+          if (col) col.style.width = nw + "px";
+          th.style.width = nw + "px";
+          setColWidth(c, nw);
+          updateTableWidth();
         }
         function up() {
+          drag._dragging = false;
           drag.classList.remove("dragging");
+          document.removeEventListener("pointermove", move);
+          document.removeEventListener("pointerup", up);
           document.removeEventListener("mousemove", move);
           document.removeEventListener("mouseup", up);
+          if (pid != null) { try { drag.releasePointerCapture(pid); } catch (e) {} }
           persistState();
         }
+        document.addEventListener("pointermove", move);
+        document.addEventListener("pointerup", up);
         document.addEventListener("mousemove", move);
         document.addEventListener("mouseup", up);
-      });
+      }
+      drag.addEventListener("pointerdown", startDrag);
+      drag.addEventListener("mousedown", startDrag);
       th.appendChild(drag);
       headerRow.appendChild(th);
     });
+    updateTableWidth();
   }
   // ---- 行匹配与排序 ----
   function rowMatches(r, filter) {
@@ -628,7 +659,7 @@ pub fn panel_document(boot_json: &str, labels: &crate::views::i18n::Labels, them
   <button id="btn-export">{button_export}</button>
 </div>
 <div class="tablewrap">
-  <table class="grid">
+  <table class="grid" id="grid">
     <colgroup id="colgroup"></colgroup>
     <thead><tr id="headrow"></tr></thead>
     <tbody id="tbody"></tbody>
