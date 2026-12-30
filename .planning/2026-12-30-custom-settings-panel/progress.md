@@ -97,3 +97,14 @@ scope: src/views/assets.rs / src/views/mod.rs
      insert 勾选行状态（未勾选保持原状，同旧插件 keyToStatus 仅覆盖勾选行）
 验证: cargo test 159/0；check/build/pack 通过
 提交: 62f0b07
+
+## 2026-12-30 同步选中误推其它项目（选了 nethall 却同步了其它项目）
+scope: src/views/mod.rs / src/views/panel.rs
+问题: 项目下拉选 nethall 后点同步选中，其它项目也被同步。
+根因: sync/check 直接用全量持久化勾选 snapshot.checked（跨项目累积、切项目不清理）
+      过滤 scan.groups；旧插件 getSelectedEndpointsWithGroups 只取当前可见行勾选。
+修法: 新增 panel::visible_checked_keys（按过滤+仅看已同步+项目下拉 snapshot.projects
+      圈定可见行后与 checked 取交集），sync_checked_endpoints/check_scan_statuses 改用。
+验证: 新增两模块回归测试（web+nethall，只选 nethall → 推送仅含 nethall）；cargo test 160/0；
+      check/build/pack 通过
+提交: 351e367
