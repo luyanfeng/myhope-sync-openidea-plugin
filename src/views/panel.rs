@@ -5,11 +5,12 @@
 //! 1:1：冻结前列、两行标签、状态底色、排序、列宽拖拽、列显隐、过滤（`^` 排除）、
 //! 双击跳源码、右键复制 URL/path/cURL/JSON。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::spring::parser::{ControllerGroup, ParamSource, SpringEndpoint};
 use crate::sync::model::SyncStatus;
 use crate::views::data::{ScanResult, SourceLocation};
+use crate::views::protocol::UiSnapshot;
 
 /// 默认服务端口（解析不到 application.yml 时的兜底，与旧插件一致）。
 pub const DEFAULT_PORT: u16 = 8080;
@@ -98,6 +99,23 @@ pub fn build_panel_rows(scan: &ScanResult, statuses: &BTreeMap<String, SyncStatu
         }
     }
     rows
+}
+
+/// 当前面板可见范围内被勾选的端点 key 集合。
+///
+/// 「可见」= 当前过滤关键字 + 「仅看已同步」+ 项目下拉选择（`snapshot.projects`，
+/// 空=全部项目）共同决定的行；「勾选」= `snapshot.checked`。仅取交集，避免把
+/// 其它项目/已过滤行里的历史勾选一起误带入同步（对齐旧插件
+/// `getSelectedEndpointsWithGroups`：只遍历当前可见行取勾选）。
+pub fn visible_checked_keys(scan: &ScanResult, snapshot: &UiSnapshot, statuses: &BTreeMap<String, SyncStatus>) -> BTreeSet<String> {
+    build_panel_rows(scan, statuses)
+        .into_iter()
+        .filter(|r| row_matches(r, &snapshot.filter))
+        .filter(|r| !snapshot.synced_only || r.status == SyncStatus::SYNCED)
+        .filter(|r| snapshot.projects.is_empty() || snapshot.projects.iter().any(|p| p == &r.project))
+        .filter(|r| snapshot.checked.iter().any(|k| k == &r.key))
+        .map(|r| r.key)
+        .collect()
 }
 
 /// 过滤：普通模式任一拍中目标列即保留；`^` 前缀为排除模式（同一目标列集合）。

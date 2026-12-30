@@ -36,7 +36,7 @@ use crate::sync::bridge;
 use crate::sync::model::{ItemType, SnapshotItem, SyncStatus};
 use crate::sync::service::{self, SyncService};
 use crate::views::data::{ScanResult, SourceLocation};
-use crate::views::panel::{CopyKind, build_copy_text, build_panel_rows, endpoint_key, status_str, COLUMNS};
+use crate::views::panel::{CopyKind, build_copy_text, build_panel_rows, endpoint_key, status_str, visible_checked_keys, COLUMNS};
 use crate::views::protocol::{ClientMessage, SortSnapshot, UiSnapshot};
 use crate::views::search::{SearchHit, SearchOptions, SEARCH_PAGE_SIZE, search_scan};
 
@@ -485,9 +485,11 @@ impl MyHopeViews {
     fn sync_checked_endpoints(&mut self) -> Result<(), Error> {
         let checked: BTreeSet<String> = {
             let scan = self.scan.as_ref().ok_or_else(|| Error::from("尚未扫描，无法同步"))?;
-            let checked: BTreeSet<String> = self.panel.snapshot.checked.iter().cloned().collect();
+            // 对齐旧插件 getSelectedEndpointsWithGroups：只取「当前项目/过滤后可勾选行」
+            // 中被勾选的端点；历史勾选里其它项目/已过滤行的 key 绝不会被误带入。
+            let checked = visible_checked_keys(scan, &self.panel.snapshot, &self.statuses);
             if checked.is_empty() {
-                self.toast("未勾选任何端点，无法同步")?;
+                self.toast("未勾选任何端点（请先勾选当前视图中要同步的行），无法同步")?;
                 return Ok(());
             }
             if bridge::filter_groups_by_keys(&scan.groups, &checked).is_empty() {
@@ -690,7 +692,8 @@ impl MyHopeViews {
     fn check_scan_statuses(&mut self) -> Result<(), Error> {
         let model_groups = {
             let scan = self.scan.as_ref().ok_or_else(|| Error::from("尚未扫描，无法检查"))?;
-            let checked: BTreeSet<String> = self.panel.snapshot.checked.iter().cloned().collect();
+            // 只检查「当前项目/过滤可见且勾选」的端点（对齐旧插件 onCheckSyncStatus）。
+            let checked = visible_checked_keys(scan, &self.panel.snapshot, &self.statuses);
             if checked.is_empty() {
                 self.toast("未勾选任何端点，无法检查")?;
                 return Ok(());
@@ -2244,6 +2247,120 @@ public class UserController {
         assert!(views.pending_sync.is_none(), "确认后清空待同步集");
         assert_eq!(settings::project_target_collection_id(), "", "根级 → 清空目标集合");
         assert!(settings::create_sub_directory(), "复选框写回子目录开关");
+    }
+
+    #[test]
+    fn sync_only_pushes_checked_endpoints_of_selected_project() {
+        // 用户「选的是 nethall 项目」（面板项目下拉只勾了 nethall），
+        // 但历史勾选 checked 里残留了另一个项目（web）端点的 key。
+        // 同步选中必须只推当前所选项目（nethall）的端点 —— 对齐旧插件
+        // getSelectedEndpointsWithGroups（只遍历可见行取勾选，绝不带出其它项目）。
+        let host = mock_project_online();
+        host.add_file(
+            "nethall/src/main/java/com/example/nethall/NethallController.java",
+            r#"
+package com.example.nethall;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/api/nethall")
+public class NethallController {
+    @GetMapping("/ping")
+    public String ping() { return null; }
+}
+"#,
+        );
+        host.add_file("nethall/pom.xml", "<project/>");
+        settings::set_project_branch_name("web");
+        settings::set_project_workspace_id("ws_1");
+        settings::set_project_branch_id("br_1");
+        let pushed: std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        host.on_fetch({
+            let pushed = std::sync::Arc::clone(&pushed);
+            move |req| {
+                let url = req.url.as_str();
+                if req.method == "POST" && url.contains("/branches/oplog") {
+                    pushed.lock().unwrap().push((url.to_string(), req.body.clone().unwrap_or_default()));
+                    // 接受任意分批
+                    let body: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+                    let key = body["branch_ops"].as_object().unwrap().keys().next().unwrap().clone();
+                    let base = body["branch_ops"][&key]["base_seq"].as_u64().unwrap();
+                    let n = body["branch_ops"][&key]["ops"].as_array().unwrap().len();
+                    let mut obj = serde_json::Map::new();
+                    obj.insert(key.clone(), serde_json::json!({"accepted":true,"server_max_seq":base + n as u64,"commit_version":1}));
+                    return Ok(mock_json(200, &serde_json::to_string(&obj).unwrap()));
+                }
+                if url.contains("/auth/token-info") {
+                    return Ok(mock_json(200, r#"{"valid":false,"access_instance_id":"acc_1","user_app_id":"app_1"}"#));
+                }
+                if url.contains("/workspaces") {
+                    return Ok(mock_json(200, r#"[{"id":"ws_1","name":"默认","is_default":true}]"#));
+                }
+                if url.contains("/branches/oplog/head") {
+                    return Ok(mock_json(200, r#"{"branch_id":"br_1","workspace_id":"ws_1","current_seq":0,"head_commit_version":1}"#));
+                }
+                if url.contains("/branches") {
+                    return Ok(mock_json(200, r#"{"items":[{"id":"br_1","name":"web"}]}"#));
+                }
+                if url.contains("/snapshot") {
+                    return Ok(mock_json(200, r#"{"data":[]}"#));
+                }
+                Err(Error::from(format!("unexpected {url}")))
+            }
+        });
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
+        views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        // 两个项目的端点 key：web 的已勾选（残留）+ nethall 的已勾选
+        let scan = views.scan.as_ref().unwrap();
+        let mut checked_keys = Vec::new();
+        for group in &scan.groups {
+            for ep in &group.endpoints {
+                checked_keys.push(endpoint_key(group, ep));
+            }
+        }
+        assert_eq!(checked_keys.len(), 3, "web 2 个 + nethall 1 个");
+        // 面板项目下拉只勾了 nethall；snapshot.projects 记录当前所选项目
+        views.handle_panel(
+            ClientMessage::State {
+                state: UiSnapshot {
+                    checked: checked_keys.clone(),
+                    projects: vec!["nethall".into()],
+                    ..UiSnapshot::default()
+                },
+            },
+            &invocation,
+        ).unwrap();
+        // 同步选中 → 确认 → 弹目标浮层 → 页面就绪 → 用户确认（根级）
+        host.answer_next_prompt(Some(&["ok"]));
+        views.handle_panel(ClientMessage::SyncSelected, &invocation).unwrap();
+        assert!(host.revealed_views().contains(&TARGET_VIEW.to_string()));
+        views
+            .handle(TARGET_VIEW, ViewEvent::Message(r#"{"op":"target-ready"}"#.into()), &invocation)
+            .unwrap();
+        views
+            .handle(
+                TARGET_VIEW,
+                ViewEvent::Message(r#"{"op":"sync-target-chosen","selectedId":"","createSubDirectory":true}"#.into()),
+                &invocation,
+            )
+            .unwrap();
+        // 标绿的只能是 nethall 的端点（当前所选项目）
+        let synced_keys: Vec<&String> = views
+            .statuses
+            .iter()
+            .filter(|(_, s)| **s == SyncStatus::SYNCED)
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(synced_keys.len(), 1, "只有 nethall 端点被标记已同步");
+        assert!(synced_keys[0].contains("nethall"), "标绿的是 nethall 模块端点: {synced_keys:?}");
+        // 真正推送的 oplog 里只能出现 nethall 的请求（绝无 web 模块端点）
+        let pushed = pushed.lock().unwrap();
+        assert!(!pushed.is_empty(), "确有推送");
+        let all_body: String = pushed.iter().map(|(_, b)| String::from_utf8_lossy(b).into_owned()).collect();
+        assert!(all_body.contains("/api/nethall/ping"), "推送含 nethall 请求");
+        assert!(!all_body.contains("/api/users/list"), "绝不含 web 项目端点: {all_body}");
+        assert!(!all_body.contains("UserController"), "绝不含 web 项目集合: {all_body}");
     }
 
     #[test]
