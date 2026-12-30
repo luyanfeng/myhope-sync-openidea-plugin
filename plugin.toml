@@ -10,7 +10,7 @@ activation = ["on-command:*", "on-view:myhope-panel", "on-view:myhope-settings"]
 # 界面语言随用户设置（i18n 走 locales/），flags 保持精简。
 
 [capabilities]
-required = ["project.read", "editor.read", "storage", "events"]
+required = ["project.read", "project.write", "editor.read", "storage", "events"]
 optional = [
   "clipboard",
   "net:ask",
@@ -22,6 +22,7 @@ optional = [
 ]
 
 [capabilities.reasons]
+"project.write" = "Write the exported endpoint CSV to the file the user picks in the Save dialog (export CSV from the panel toolbar)."
 "clipboard" = "Copy endpoint URLs, paths, cURL commands and JSON templates to the system clipboard from the editor context menu and the endpoint table."
 "net:ask" = "Ask (from a command or context-menu action) before connecting to a host that is not declared here, so one-off HTTPS hosts work without a manifest change."
 "net:localhost" = "Connect to your MyHope Server on the same machine when its address is http://localhost:<port> (Settings verify, sync and search), without an approval dialog."

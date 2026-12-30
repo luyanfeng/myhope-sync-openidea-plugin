@@ -222,8 +222,26 @@ pub const PANEL_JS: &str = r#"
   function rebuildProjectPop() {
     projectPop.textContent = "";
     var header = el("div", "hd");
-    var all = el("button", null, L.project_button_all || "All");
-    header.appendChild(all);
+    // 「全部项目」：当前全部选中→全不选，否则全部选中（对齐旧插件 showProjectPopup）
+    var allBtn = el("button", null, L.project_all_popup || "All Projects");
+    allBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var allSelected = allProjects.every(function (p) { return selectedProjects[p]; });
+      Object.keys(selectedProjects).forEach(function (k) { delete selectedProjects[k]; });
+      if (!allSelected) allProjects.forEach(function (p) { selectedProjects[p] = true; });
+      rebuildProjectPop(); render(); persistState();
+    });
+    header.appendChild(allBtn);
+    // 「反选」：翻转每个项目勾选态（对齐旧插件 showProjectPopup）
+    var invBtn = el("button", null, L.project_invert || "Invert");
+    invBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      allProjects.forEach(function (p) {
+        if (selectedProjects[p]) delete selectedProjects[p]; else selectedProjects[p] = true;
+      });
+      rebuildProjectPop(); render(); persistState();
+    });
+    header.appendChild(invBtn);
     projectPop.appendChild(header);
     allProjects.forEach(function (p) {
       var item = el("div", "pm" + (selectedProjects[p] ? " checked" : ""), p);
@@ -364,6 +382,7 @@ pub const PANEL_JS: &str = r#"
   var tbody = document.getElementById("tbody");
   function render() {
     var list = visibleSortedRows();
+    renderHeader(); // 列显隐变化时同步重绘表头，避免表头/单元格错位
     tbody.textContent = "";
     if (!list.length) {
       var tr = el("tr"); var td = el("td", "empty-row", rows.length ? (L.filter_no_match || "No matching rows") : (L.status_ready || "Ready"));
@@ -526,8 +545,10 @@ pub fn panel_document(boot_json: &str, labels: &crate::views::i18n::Labels, them
   <button id="btn-sync">{button_sync_selected}</button>
   <button id="btn-check">{button_check_sync}</button>
   <button id="btn-export">{button_export}</button>
-  <button id="btn-columns">{button_columns}</button>
-  <div class="popup" id="column-pop"></div>
+  <div class="popup-anchor" id="column-anchor">
+    <button id="btn-columns">{button_columns}</button>
+    <div class="popup" id="column-pop"></div>
+  </div>
   <button id="btn-settings">{button_settings}</button>
 </div>
 <div class="filterbar">
