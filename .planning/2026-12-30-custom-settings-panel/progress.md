@@ -56,3 +56,12 @@ Use this table when resuming to confirm the current phase, destination, goal, fi
 ---
 
 After a correction, phase change, error, check or handoff, append one checkpoint line at the end. Include current scope, superseded actions, outcome, tested inputs, latest result, evidence source and next action.
+
+## 2026-12-30 关键修复：net:ask 未生效根因
+scope: plugin.toml capabilities + settings_saved 文案
+问题: 验证恒报 Denied(net:localhost)、应用误导显示"连接成功"
+根因: SDK net_ask 拦截与 net:setting:serverUrl 派生 host 相同的请求（直接 denied 不弹窗 #3809）；
+      自绘面板 serverUrl 落 storage，schema serverUrl 默认值 http://localhost:3462 恰好命中 localhost
+修复: 移除 net:setting:serverUrl/net.http:setting:serverUrl，仅留 net:ask；应用文案改 settings_saved
+验证: cargo test 156/0；build/check 通过；integration_check 真实 token 连通 127.0.0.1:3462 全通过
+下一步: 用户重装 dist/myhope-sync.oiplugin，首次验证选 Always allow
