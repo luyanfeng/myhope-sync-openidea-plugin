@@ -59,6 +59,17 @@ pub enum ClientMessage {
     },
     /// 搜索弹窗：页面就绪，请求 boot 文案。
     SearchReady,
+    /// 目标选择弹窗：页面就绪，请求 boot（集合层级 + 文案 + 当前配置）。
+    TargetReady,
+    /// 目标选择弹窗：用户确认目标并提交（selected_id 空串=同步到分支根级），随后执行同步。
+    SyncTargetChosen {
+        #[serde(default)]
+        selected_id: String,
+        #[serde(default)]
+        create_sub_directory: bool,
+    },
+    /// 目标选择弹窗：用户取消（中止同步，不推送任何数据）。
+    SyncTargetCancel,
     /// 设置面板：页面就绪，请求当前配置与目标列表。
     SettingsReady,
     /// 设置面板：重新加载配置。
@@ -261,6 +272,23 @@ mod tests {
             Some(ClientMessage::History { forward: true })
         );
         assert_eq!(parse_client_message(r#"{"op":"search-ready"}"#), Some(ClientMessage::SearchReady));
+    }
+
+    #[test]
+    fn parses_target_picker_ops() {
+        assert_eq!(parse_client_message(r#"{"op":"target-ready"}"#), Some(ClientMessage::TargetReady));
+        assert_eq!(
+            parse_client_message(r#"{"op":"sync-target-cancel"}"#),
+            Some(ClientMessage::SyncTargetCancel)
+        );
+        assert_eq!(
+            parse_client_message(r#"{"op":"sync-target-chosen","selectedId":"hc_c1","createSubDirectory":true}"#),
+            Some(ClientMessage::SyncTargetChosen { selected_id: "hc_c1".into(), create_sub_directory: true })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"op":"sync-target-chosen"}"#),
+            Some(ClientMessage::SyncTargetChosen { selected_id: String::new(), create_sub_directory: false })
+        );
     }
 
     #[test]

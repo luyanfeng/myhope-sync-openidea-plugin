@@ -116,6 +116,23 @@ pub struct Labels {
     pub settings_cancel: &'static str,
     pub settings_token_stored: &'static str,
     pub settings_token_empty: &'static str,
+
+    // ---- 同步选中确认框 + 目标选择弹窗（对齐旧插件 dialog.confirmSync / TargetPickerDialog）----
+    pub sync_confirm_title: &'static str,
+    pub sync_confirm_body: &'static str,
+    pub sync_target_not_configured: &'static str,
+    pub sync_snapshot_failed: &'static str,
+    pub target_title: &'static str,
+    pub target_workspace: &'static str,
+    pub target_branch: &'static str,
+    pub target_root: &'static str,
+    pub target_confirm: &'static str,
+    pub target_path_none: &'static str,
+    pub target_path_prefix: &'static str,
+    pub target_syncing: &'static str,
+    pub target_done: &'static str,
+    pub target_failed: &'static str,
+    pub target_error: &'static str,
 }
 
 macro_rules! labels_zh {
@@ -229,6 +246,21 @@ macro_rules! labels_zh {
             settings_cancel: "取消",
             settings_token_stored: "已保存（重新输入可替换）",
             settings_token_empty: "未设置",
+            sync_confirm_title: "确认同步",
+            sync_confirm_body: "确认同步 {0} 个选中端点？",
+            sync_target_not_configured: "请先在设置面板选择工作空间与分支",
+            sync_snapshot_failed: "获取目标集合失败",
+            target_title: "选择同步目标",
+            target_workspace: "工作空间",
+            target_branch: "分支",
+            target_root: "根级",
+            target_confirm: "同步",
+            target_path_none: "未选择（同步到根级）",
+            target_path_prefix: "目标：",
+            target_syncing: "同步中…",
+            target_done: "同步完成",
+            target_failed: "同步失败",
+            target_error: "错误",
         }
     };
 }
@@ -344,6 +376,21 @@ macro_rules! labels_en {
             settings_cancel: "Cancel",
             settings_token_stored: "Stored (enter a new value to replace)",
             settings_token_empty: "Not set",
+            sync_confirm_title: "Confirm Sync",
+            sync_confirm_body: "Sync {0} selected endpoints?",
+            sync_target_not_configured: "Select a workspace and branch in Settings first",
+            sync_snapshot_failed: "Failed to load target collections",
+            target_title: "Select Sync Target",
+            target_workspace: "Workspace",
+            target_branch: "Branch",
+            target_root: "Root",
+            target_confirm: "Sync",
+            target_path_none: "None (sync to root)",
+            target_path_prefix: "Target: ",
+            target_syncing: "Syncing…",
+            target_done: "Sync finished",
+            target_failed: "Sync failed",
+            target_error: "Error",
         }
     };
 }

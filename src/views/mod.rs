@@ -20,7 +20,7 @@ pub mod protocol;
 pub mod search;
 pub mod store;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use openidea_plugin::{
     Appearance, Error, FileDialog, FileFilter, Invocation, NotificationLevel, PickItem,
@@ -30,10 +30,10 @@ use openidea_plugin::{
 use serde::Serialize;
 
 use crate::settings;
-use crate::myhope::client::log_info;
+use crate::myhope::client::{MyHopeClient, log_info};
 use crate::spring::parser::{ControllerGroup, SpringEndpoint};
 use crate::sync::bridge;
-use crate::sync::model::SyncStatus;
+use crate::sync::model::{ItemType, SnapshotItem, SyncStatus};
 use crate::sync::service::{self, SyncService};
 use crate::views::data::{ScanResult, SourceLocation};
 use crate::views::panel::{CopyKind, build_copy_text, build_panel_rows, endpoint_key, status_str, COLUMNS};
@@ -44,6 +44,8 @@ use crate::views::search::{SearchHit, SearchOptions, SEARCH_PAGE_SIZE, search_sc
 pub const PANEL_VIEW: &str = "myhope-panel";
 /// 全局搜索弹窗的 dialog id（plugin.toml `[[contributes.dialogs]]`）。
 pub const SEARCH_VIEW: &str = "myhope-search-dialog";
+/// 同步目标选择弹窗的 dialog id（对齐旧插件 TargetPickerDialog）。
+pub const TARGET_VIEW: &str = "myhope-target-dialog";
 /// 设置面板的 view id（复刻旧插件 ProjectAppSettingsConfigurable 的自绘设置页）。
 pub const SETTINGS_VIEW: &str = "myhope-settings";
 
@@ -102,6 +104,10 @@ pub struct MyHopeViews {
     statuses: BTreeMap<String, SyncStatus>,
     panel: PanelRuntime,
     search: SearchRuntime,
+    /// 目标选择弹窗待回推的集合数据（打开时拉取，页面 `target-ready` 时下发）。
+    target_picker: Option<TargetPickerData>,
+    /// 等待目标确认后真正同步的勾选端点键（同步选中 → 弹目标弹窗 → 确认后执行）。
+    pending_sync: Option<BTreeSet<String>>,
     /// 上次扫描的错误（用于刷新失败提示）。
     last_scan_error: Option<String>,
 }
@@ -118,6 +124,8 @@ impl Default for MyHopeViews {
             statuses: BTreeMap::new(),
             panel: PanelRuntime::default(),
             search: SearchRuntime::default(),
+            target_picker: None,
+            pending_sync: None,
             last_scan_error: None,
         }
     }
@@ -420,7 +428,7 @@ impl MyHopeViews {
                 host::reveal_view(SETTINGS_VIEW)?;
                 Ok(())
             }
-            // 搜索/设置面板的消息不应到达面板，忽略即可。
+            // 搜索/设置/目标弹窗的消息不应到达面板，忽略即可。
             ClientMessage::SearchReady
             | ClientMessage::Search { .. }
             | ClientMessage::More
@@ -430,7 +438,10 @@ impl MyHopeViews {
             | ClientMessage::SettingsSave { .. }
             | ClientMessage::SettingsVerify { .. }
             | ClientMessage::SettingsCreateWorkspace { .. }
-            | ClientMessage::SettingsCreateBranch { .. } => Ok(()),
+            | ClientMessage::SettingsCreateBranch { .. }
+            | ClientMessage::TargetReady
+            | ClientMessage::SyncTargetChosen { .. }
+            | ClientMessage::SyncTargetCancel => Ok(()),
         }
     }
 
@@ -467,28 +478,64 @@ impl MyHopeViews {
         }
     }
 
-    /// 面板「同步选中」：把勾选端点经桥接送入 [SyncService] 增量同步，并刷新状态。
+    /// 面板「同步选中」（对齐旧插件 onSyncSelected）：
+    /// 1. 确认同步数量（Yes/No 对话框）；2. 工作空间/分支取自设置面板配置（不再弹选择）；
+    /// 3. 弹目标集合选择浮层（`web/target.html`，含「以项目名生成子目录」复选框）；
+    /// 4. 用户在浮层确认（`SyncTargetChosen`）后由 [Self::run_sync_for] 真正推送。
     fn sync_checked_endpoints(&mut self) -> Result<(), Error> {
-        let (model_groups, checked) = {
+        let checked: BTreeSet<String> = {
             let scan = self.scan.as_ref().ok_or_else(|| Error::from("尚未扫描，无法同步"))?;
             let checked: BTreeSet<String> = self.panel.snapshot.checked.iter().cloned().collect();
             if checked.is_empty() {
                 self.toast("未勾选任何端点，无法同步")?;
                 return Ok(());
             }
-            let filtered = bridge::filter_groups_by_keys(&scan.groups, &checked);
-            if filtered.is_empty() {
+            if bridge::filter_groups_by_keys(&scan.groups, &checked).is_empty() {
                 self.toast("勾选的端点已不在扫描结果中，请先刷新")?;
                 return Ok(());
             }
-            (bridge::controller_groups(&filtered), checked)
+            checked
         };
 
-        // 对齐旧插件：同步前先选择同步目标（工作空间/分支），用户取消则中止同步。
-        if !self.choose_sync_target()? {
+        // 旧插件确认框：同步前确认数量，用户选择「否/取消」则中止。
+        let labels = self.labels();
+        let body = labels.sync_confirm_body.replace("{0}", &checked.len().to_string());
+        if !host::confirm(labels.sync_confirm_title, &body)? {
             return Ok(());
         }
-        let target = Self::current_target_collection();
+
+        // 工作空间/分支来自设置面板（对齐旧插件 TargetPickerDialog 只读回显），未配置则提示。
+        let workspace_id = settings::project_workspace_id();
+        let branch_id = settings::project_branch_id();
+        if workspace_id.is_empty() || branch_id.is_empty() {
+            host::notify(NotificationLevel::Warning, "MyHope Sync", labels.sync_target_not_configured);
+            return Ok(());
+        }
+
+        // 取目标集合数据（绑定 + 快照树），失败直接暴露（不静默、不带病弹窗）。
+        let mut client = service::build_client().map_err(|e| Error::from(e))?;
+        let (acc, app) = service::resolve_client_binding(&mut client).map_err(Error::from)?;
+        let data = self.build_target_picker(&mut client, &acc, &app, &workspace_id, &branch_id)?;
+
+        self.target_picker = Some(data);
+        self.pending_sync = Some(checked);
+        host::reveal_view(TARGET_VIEW)?;
+        Ok(())
+    }
+
+    /// 目标确认后真正执行同步：过滤勾选端点 → 送入 [SyncService] 增量同步 → 成功后标绿。
+    ///
+    /// 返回用于浮层回显的结果文案；`Ok(None)` 表示无需回显（如绑定被顶掉中断）。
+    fn run_sync_for(&mut self, checked: &BTreeSet<String>, target: Option<String>) -> Result<Option<String>, Error> {
+        let model_groups = {
+            let scan = self.scan.as_ref().ok_or_else(|| Error::from("尚未扫描，无法同步"))?;
+            let filtered = bridge::filter_groups_by_keys(&scan.groups, checked);
+            if filtered.is_empty() {
+                self.toast("勾选的端点已不在扫描结果中，请先刷新")?;
+                return Ok(None);
+            }
+            bridge::controller_groups(&filtered)
+        };
 
         let mut client = service::build_client().map_err(|e| Error::from(e))?;
         let project_name = self.project_name_for_sync();
@@ -499,7 +546,7 @@ impl MyHopeViews {
             // 绑定被顶掉：sync_to_myhope 内部已调 notify_binding_lost 弹通知（含重绑按钮），
             // 这里只清状态，避免重复通知。
             self.statuses.clear();
-            return Ok(());
+            return Ok(None);
         }
 
         let summary = format!(
@@ -512,7 +559,7 @@ impl MyHopeViews {
             if result.pr_created { "；PR 已创建" } else { "" },
         );
         if result.errors.is_empty() {
-            for key in &checked {
+            for key in checked {
                 self.statuses.insert(key.clone(), SyncStatus::SYNCED);
             }
             self.toast(&summary)?;
@@ -520,6 +567,121 @@ impl MyHopeViews {
             self.toast(&format!("{summary}：{}", result.errors.join("；")))?;
         }
         host::refresh_view(PANEL_VIEW);
+        Ok(Some(summary))
+    }
+
+    /// 构建目标选择弹窗数据：解析工作空间/分支名（只读回显）+ 拉当前快照集合树。
+    ///
+    /// 工作空间/分支列表仅用于回显名字，失败不阻塞（旧插件 TargetPickerDialog 对列表
+    /// 错误仍可弹窗）；快照树失败则直接报错中止（避免同步到错误的位置）。
+    fn build_target_picker(
+        &self,
+        client: &mut MyHopeClient,
+        acc: &str,
+        app: &str,
+        workspace_id: &str,
+        branch_id: &str,
+    ) -> Result<TargetPickerData, Error> {
+        let workspace_name = client
+            .list_workspaces(acc, app)
+            .map(|ws| ws.iter().find(|w| w.id == workspace_id).map(|w| w.name.clone()).unwrap_or_else(|| workspace_id.to_string()))
+            .unwrap_or_else(|_| workspace_id.to_string());
+        let branch_name = client
+            .list_branches(acc, app, 1, 50)
+            .map(|bs| bs.iter().find(|b| b.id == branch_id).map(|b| b.name.clone()).unwrap_or_else(|| branch_id.to_string()))
+            .unwrap_or_else(|_| branch_id.to_string());
+
+        let items = client
+            .get_snapshot(acc, app, workspace_id, branch_id, None)
+            .map_err(|e| Error::from(format!("{}: {}", self.labels().sync_snapshot_failed, e.message)))?;
+        let collections = build_collection_choices(&items);
+        Ok(TargetPickerData {
+            workspace_name,
+            branch_name,
+            saved_target_id: settings::project_target_collection_id(),
+            create_sub_dir: settings::create_sub_directory(),
+            collections,
+        })
+    }
+
+    /// 处理目标选择弹窗消息（`myhope-target-dialog`）。
+    fn handle_target(&mut self, message: ClientMessage) -> Result<(), Error> {
+        match message {
+            ClientMessage::TargetReady => self.post_target_boot(),
+            ClientMessage::SyncTargetChosen { selected_id, create_sub_directory } => {
+                // 写回目标集合与子目录开关（对齐旧插件 TargetPickerDialog.doOKAction）。
+                settings::set_create_sub_directory(create_sub_directory, false)?;
+                if selected_id.is_empty() {
+                    settings::set_project_target_collection_id("");
+                } else {
+                    settings::set_project_target_collection_id(&selected_id);
+                }
+                let target = if selected_id.is_empty() { None } else { Some(selected_id) };
+                let Some(checked) = self.pending_sync.take() else {
+                    self.target_picker = None;
+                    return Ok(());
+                };
+                let result = self.run_sync_for(&checked, target);
+                self.target_picker = None;
+                match result {
+                    Ok(Some(summary)) => self.post_target_synced(true, &summary),
+                    Ok(None) => Ok(()),
+                    Err(e) => {
+                        self.post_target_synced(false, &e.to_string())?;
+                        Err(e)
+                    }
+                }
+            }
+            ClientMessage::SyncTargetCancel => {
+                self.pending_sync = None;
+                self.target_picker = None;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// 目标弹窗就绪后回推 boot（集合层级 + 文案 + 当前配置）。无数据通常是浮层被单独
+    /// 打开（没有待同步勾选），向页面回一条错误让其提示「先选择工作空间/分支」。
+    fn post_target_boot(&self) -> Result<(), Error> {
+        let labels = self.labels();
+        let Some(data) = &self.target_picker else {
+            let json = serde_json::json!({ "op": "error", "text": labels.sync_target_not_configured }).to_string();
+            host::post_view_message(TARGET_VIEW, &json)?;
+            return Ok(());
+        };
+        let message = TargetBootMessage {
+            op: "boot",
+            labels: TargetBootLabels {
+                target_title: labels.target_title,
+                target_workspace: labels.target_workspace,
+                target_branch: labels.target_branch,
+                target_root: labels.target_root,
+                target_subdir: labels.settings_subdir,
+                target_confirm: labels.target_confirm,
+                target_cancel: labels.settings_cancel,
+                target_path_none: labels.target_path_none,
+                target_path_prefix: labels.target_path_prefix,
+                target_syncing: labels.target_syncing,
+                target_done: labels.target_done,
+                target_failed: labels.target_failed,
+                target_error: labels.target_error,
+            },
+            workspace_name: &data.workspace_name,
+            branch_name: &data.branch_name,
+            saved_target_id: &data.saved_target_id,
+            create_sub_dir: data.create_sub_dir,
+            collections: &data.collections,
+        };
+        let json = serde_json::to_string(&message).map_err(|e| Error::from(format!("serialize target boot: {e}")))?;
+        host::post_view_message(TARGET_VIEW, &json)?;
+        Ok(())
+    }
+
+    /// 同步结束后把结果回推到目标弹窗（页面切换为「同步完成/失败」态）。
+    fn post_target_synced(&self, ok: bool, text: &str) -> Result<(), Error> {
+        let json = serde_json::json!({ "op": "synced", "ok": ok, "text": text }).to_string();
+        host::post_view_message(TARGET_VIEW, &json)?;
         Ok(())
     }
 
@@ -799,7 +961,7 @@ impl MyHopeViews {
                 Ok(())
             }
             ClientMessage::Activate { key } => self.open_source(&key),
-            // 面板类消息不应到达搜索视图，忽略即可。
+            // 面板/设置/目标弹窗类消息不应到达搜索视图，忽略即可。
             ClientMessage::Ready
             | ClientMessage::State { .. }
             | ClientMessage::Copy { .. }
@@ -814,7 +976,10 @@ impl MyHopeViews {
             | ClientMessage::SettingsSave { .. }
             | ClientMessage::SettingsVerify { .. }
             | ClientMessage::SettingsCreateWorkspace { .. }
-            | ClientMessage::SettingsCreateBranch { .. } => Ok(()),
+            | ClientMessage::SettingsCreateBranch { .. }
+            | ClientMessage::TargetReady
+            | ClientMessage::SyncTargetChosen { .. }
+            | ClientMessage::SyncTargetCancel => Ok(()),
         }
     }
 
@@ -1159,6 +1324,7 @@ impl Views for MyHopeViews {
             PANEL_VIEW => self.handle_panel(message, ctx),
             SEARCH_VIEW => self.handle_search(message, ctx),
             SETTINGS_VIEW => self.handle_settings(message, ctx),
+            TARGET_VIEW => self.handle_target(message),
             _ => Ok(()),
         }
     }
@@ -1271,6 +1437,101 @@ struct ResultsMessage<'a> {
     total: usize,
     #[serde(rename = "hasMore")]
     has_more: bool,
+}
+
+// ---- 目标选择弹窗消息（对齐旧插件 TargetPickerDialog，camelCase 与 JS 对齐）----
+
+/// 目标选择弹窗 boot：下发文案 + 工作空间/分支回显 + 集合层级 + 当前配置。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetBootMessage<'a> {
+    op: &'static str,
+    labels: TargetBootLabels<'a>,
+    workspace_name: &'a str,
+    branch_name: &'a str,
+    saved_target_id: &'a str,
+    create_sub_dir: bool,
+    collections: &'a [TargetCollectionChoice],
+}
+
+/// 目标弹窗文案（与 `web/target.html` 的 boot.labels 一一对应）。
+/// 页面按 snake_case 读取 labels（与搜索弹窗一致），不做 camelCase 转换。
+#[derive(Serialize)]
+struct TargetBootLabels<'a> {
+    target_title: &'a str,
+    target_workspace: &'a str,
+    target_branch: &'a str,
+    target_root: &'a str,
+    target_subdir: &'a str,
+    target_confirm: &'a str,
+    target_cancel: &'a str,
+    target_path_none: &'a str,
+    target_path_prefix: &'a str,
+    target_syncing: &'a str,
+    target_done: &'a str,
+    target_failed: &'a str,
+    target_error: &'a str,
+}
+
+/// 目标选择弹窗一次打开所需的全部数据（打开时拉取，`target-ready` 时下发页面）。
+#[derive(Debug)]
+struct TargetPickerData {
+    workspace_name: String,
+    branch_name: String,
+    saved_target_id: String,
+    create_sub_dir: bool,
+    collections: Vec<TargetCollectionChoice>,
+}
+
+/// 集合层级的一行：`indent` 用于前端缩进，`path` 为从根到该集合的「/」路径。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetCollectionChoice {
+    id: String,
+    indent: u32,
+    title: String,
+    path: String,
+}
+
+/// 从服务端快照构建集合层级选项（对齐旧插件 TargetPickerDialog 快照树）：
+/// 仅保留 `COLLECTION` 条目，按 `parent_id` 组织层级，孤儿节点（父集合缺失）当根处理。
+fn build_collection_choices(items: &[SnapshotItem]) -> Vec<TargetCollectionChoice> {
+    let cols: Vec<&SnapshotItem> = items.iter().filter(|i| i.r#type == ItemType::COLLECTION).collect();
+    let ids: HashSet<&str> = cols.iter().map(|c| c.id.as_str()).collect();
+    let mut children: BTreeMap<&str, Vec<&SnapshotItem>> = BTreeMap::new();
+    let mut roots: Vec<&SnapshotItem> = Vec::new();
+    for c in &cols {
+        match c.parent_id.as_deref() {
+            Some(parent) if ids.contains(parent) => children.entry(parent).or_default().push(c),
+            _ => roots.push(c),
+        }
+    }
+    let mut out = Vec::new();
+    fn walk(
+        c: &SnapshotItem,
+        indent: u32,
+        prefix: &mut Vec<String>,
+        children: &BTreeMap<&str, Vec<&SnapshotItem>>,
+        out: &mut Vec<TargetCollectionChoice>,
+    ) {
+        prefix.push(c.title.clone());
+        out.push(TargetCollectionChoice {
+            id: c.id.clone(),
+            indent,
+            title: c.title.clone(),
+            path: prefix.join("/"),
+        });
+        if let Some(kids) = children.get(c.id.as_str()) {
+            for k in kids {
+                walk(k, indent + 1, prefix, children, out);
+            }
+        }
+        prefix.pop();
+    }
+    for r in roots {
+        walk(r, 0, &mut Vec::new(), &children, &mut out);
+    }
+    out
 }
 
 // ---- 设置面板消息（camelCase 与 JS 对齐）----
@@ -1518,7 +1779,7 @@ public class UserController {
     fn reveal_search_opens_dialog() {
         let host = mock_project();
         let views = MyHopeViews::default();
-        let invocation = host.invocation();
+        let _invocation = host.invocation();
         views.reveal_search().unwrap();
         assert!(host.revealed_views().contains(&SEARCH_VIEW.to_string()));
     }
@@ -1855,9 +2116,11 @@ public class UserController {
     }
 
     #[test]
-    fn sync_checked_endpoints_pushes_and_marks_synced() {
+    fn sync_checked_endpoints_confirms_opens_target_picker_and_pushes() {
         let host = mock_project_online();
         settings::set_project_branch_name("web");
+        settings::set_project_workspace_id("ws_1");
+        settings::set_project_branch_id("br_1");
         host.set_setting("serverUrl", "\"https://myhope.example\"");
         host.set_secret("api-token", "tok");
         host.on_fetch(move |req| {
@@ -1903,15 +2166,35 @@ public class UserController {
             },
             &invocation,
         ).unwrap();
-        // 同步前会先选目标（对齐旧插件）：依次应答工作空间 → 分支两个选择弹窗
-        host.answer_next_prompt(Some(&["ws_1"]));
-        host.answer_next_prompt(Some(&["br_1"]));
+        // 确认同步数量（旧插件 Yes/No 确认框）
+        host.answer_next_prompt(Some(&["ok"]));
         views.handle_panel(ClientMessage::SyncSelected, &invocation).unwrap();
-        // 同步成功 → 该端点被标记为已同步
+        // 不再弹工作空间/分支 QuickPick：改为打开目标选择浮层并回推 boot（含集合层级）
+        assert!(host.revealed_views().contains(&TARGET_VIEW.to_string()));
+        // 页面就绪 → Rust 回推 boot
+        views
+            .handle(TARGET_VIEW, ViewEvent::Message(r#"{"op":"target-ready"}"#.into()), &invocation)
+            .unwrap();
+        let boot = host
+            .view_messages()
+            .iter()
+            .find(|(v, m)| v == TARGET_VIEW && m.contains("\"op\":\"boot\""))
+            .map(|(_, m)| m.clone())
+            .expect("target boot posted");
+        let value: serde_json::Value = serde_json::from_str(&boot).unwrap();
+        assert!(value["collections"].is_array());
+        // 用户在浮层确认目标（根级）并勾选「以项目名生成子目录」→ 真正同步并标绿
+        views
+            .handle(
+                TARGET_VIEW,
+                ViewEvent::Message(r#"{"op":"sync-target-chosen","selectedId":"","createSubDirectory":true}"#.into()),
+                &invocation,
+            )
+            .unwrap();
         assert_eq!(views.statuses.get(&key), Some(&SyncStatus::SYNCED));
-        // choose_sync_target 写回了所选工作空间与分支
-        assert_eq!(settings::project_workspace_id(), "ws_1");
-        assert_eq!(settings::project_branch_id(), "br_1");
+        assert!(views.pending_sync.is_none(), "确认后清空待同步集");
+        assert_eq!(settings::project_target_collection_id(), "", "根级 → 清空目标集合");
+        assert!(settings::create_sub_directory(), "复选框写回子目录开关");
     }
 
     #[test]
@@ -1924,6 +2207,30 @@ public class UserController {
         // 未勾选 → toast 提示，不调服务
         views.handle_panel(ClientMessage::SyncSelected, &invocation).unwrap();
         assert!(host.view_messages().iter().any(|(v, m)| v == PANEL_VIEW && m.contains("toast")));
+    }
+
+    #[test]
+    fn collection_choices_flatten_hierarchy_with_indent() {
+        // c1 → c2 → c3 三级嵌套；c4 另一根；c5 父集合缺失按根处理（对齐 TargetPickerDialog 孤儿规则）
+        let items = vec![
+            SnapshotItem::collection("c1".into(), None, "API".into(), None),
+            SnapshotItem::collection("c2".into(), Some("c1".into()), "Users".into(), None),
+            SnapshotItem::collection("c3".into(), Some("c2".into()), "V1".into(), None),
+            SnapshotItem::collection("c4".into(), None, "Auth".into(), None),
+            SnapshotItem::collection("c5".into(), Some("missing".into()), "Orphan".into(), None),
+        ];
+        let choices = build_collection_choices(&items);
+        let path = |id: &str| choices.iter().find(|c| c.id == id).expect("choice present");
+        assert_eq!(path("c1").indent, 0);
+        assert_eq!(path("c2").indent, 1);
+        assert_eq!(path("c3").indent, 2);
+        assert_eq!(path("c3").path, "API/Users/V1");
+        assert_eq!(path("c4").indent, 0);
+        assert_eq!(path("c4").path, "Auth");
+        assert_eq!(path("c5").indent, 0, "孤儿集合按根层级展示");
+        // 层级顺序：根在前，子紧随其后（与快照顺序一致）
+        let ids: Vec<&str> = choices.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["c1", "c2", "c3", "c4", "c5"]);
     }
 
     #[test]

@@ -1,0 +1,221 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MyHope Sync: Select Sync Target</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+body {
+  font-family: var(--openidea-font-ui, system-ui, "Segoe UI", sans-serif);
+  font-size: var(--openidea-font-size, 13px);
+  color: var(--openidea-fg, #1f2328);
+  background: var(--openidea-bg, #fff);
+}
+#shell { height: 100%; display: flex; flex-direction: column; }
+/* 标题 + 工作空间/分支只读回显（对齐 TargetPickerDialog 顶部） */
+.head {
+  padding: 10px 14px 8px; border-bottom: 1px solid var(--openidea-border, #e5e7eb);
+}
+.head .t { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+.head .meta { font-size: 11px; color: var(--openidea-fg-muted, #656d76); line-height: 18px; }
+.head .meta b { font-weight: 600; color: var(--openidea-fg, #1f2328); }
+/* 集合树：缩进 + 文件夹图标，单选高亮 */
+#list { flex: 1 1 auto; overflow: auto; padding: 4px 0; }
+.col { display: flex; align-items: center; gap: 6px; padding: 5px 14px; cursor: pointer;
+  border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }
+.col .gap { flex: 0 0 auto; }
+.col .ico { flex: 0 0 auto; width: 14px; height: 14px; opacity: .55; }
+.col .name { overflow: hidden; text-overflow: ellipsis; }
+.col.root { font-style: italic; }
+.col:hover { background: var(--openidea-bg-hover, #eef0f2); }
+.col.selected { background: var(--openidea-bg-selected, rgba(9,105,218,.14));
+  border-left-color: var(--openidea-accent, #3574f0); }
+.placeholder { padding: 14px; color: var(--openidea-fg-muted, #656d76); font-style: italic; }
+/* 底部：路径回显 + 子目录复选框 + 操作按钮（对齐 TargetPickerDialog 底部） */
+.foot {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 14px; border-top: 1px solid var(--openidea-border, #e5e7eb); flex: 0 0 auto;
+}
+.foot .path { font-size: 11px; color: var(--openidea-fg-muted, #656d76); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.foot .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.inline-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.btns { display: flex; gap: 8px; }
+button {
+  font: inherit; font-size: 12px; padding: 4px 14px; border-radius: 5px; cursor: pointer;
+  border: 1px solid var(--openidea-border, #d9dde3); background: var(--openidea-bg, #fff);
+  color: var(--openidea-fg, #1f2328);
+}
+button.primary { background: var(--openidea-accent, #3574f0); border-color: var(--openidea-accent, #3574f0); color: #fff; }
+button:disabled { opacity: .5; cursor: default; }
+/* 同步中/完成态覆盖层 */
+.state { flex: 1 1 auto; display: none; align-items: center; justify-content: center;
+  padding: 20px; text-align: center; color: var(--openidea-fg, #1f2328); font-size: 13px; line-height: 22px; }
+#shell.syncing #list, #shell.syncing .foot { display: none; }
+#shell.syncing .state { display: flex; }
+</style>
+</head>
+<body>
+<div id="shell">
+  <div class="head">
+    <div class="t" id="target-title">…</div>
+    <div class="meta" id="target-meta"></div>
+  </div>
+  <div id="list"></div>
+  <div class="foot">
+    <div class="path" id="sel-path"></div>
+    <div class="row">
+      <label class="inline-check"><input type="checkbox" id="sub-dir"> <span id="lbl-subdir">…</span></label>
+      <div class="btns">
+        <button id="btn-cancel">…</button>
+        <button id="btn-ok" class="primary">…</button>
+      </div>
+    </div>
+  </div>
+  <div class="state" id="state"></div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var L = {};
+  var listEl = document.getElementById("list");
+  var subDirEl = document.getElementById("sub-dir");
+  var collections = [];      // [{id, indent, title}]
+  var chosenId = "";         // "" = 根级
+  var chosenPath = "";
+
+  function post(msg) { try { window.openidea.postMessage(JSON.stringify(msg)); } catch (e) {} }
+  function el(tag, cls, html) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (html != null) n.innerHTML = html;
+    return n;
+  }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function applyLabels(labels) {
+    if (!labels) return;
+    L = labels;
+    var set = function (id, v) { var n = document.getElementById(id); if (n && v) n.textContent = v; };
+    set("target-title", labels.target_title);
+    set("lbl-subdir", labels.target_subdir);
+    set("btn-ok", labels.target_confirm);
+    set("btn-cancel", labels.target_cancel);
+  }
+
+  function renderMeta(wsName, brName, labels) {
+    var meta = document.getElementById("target-meta");
+    if (!meta) return;
+    var w = labels ? (labels.target_workspace || "") : "";
+    var b = labels ? (labels.target_branch || "") : "";
+    meta.innerHTML = "<div>" + esc(w) + ": <b>" + esc(wsName || "") + "</b></div>" +
+      "<div>" + esc(b) + ": <b>" + esc(brName || "") + "</b></div>";
+  }
+
+  function svg() {
+    return '<svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 2.5h4l1.5 2h7.5v9h-13z"/></svg>';
+  }
+  function gap(n) { return '<span class="gap" style="width:' + (n * 14) + 'px"></span>'; }
+
+  function render(initialId) {
+    listEl.textContent = "";
+    // 根级项（id=""，对应 TargetPickerDialog 虚拟根）
+    var root = el("div", "col root");
+    root.dataset.id = "";
+    root.appendChild(gap(0));
+    root.appendChild(el("span", "ico", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 3.5h13M8 3.5V13"/></svg>'));
+    root.appendChild(el("span", "name", L.target_root || "Root"));
+    listEl.appendChild(root);
+
+    function row(c) {
+      var r = el("div", "col");
+      r.dataset.id = c.id;
+      r.appendChild(gap(c.indent));
+      r.appendChild(el("span", null, svg()));
+      r.appendChild(el("span", "name", esc(c.title)));
+      r.addEventListener("click", function () { select(r, c.id); });
+      return r;
+    }
+    collections.forEach(function (c) { listEl.appendChild(row(c)); });
+
+    // 恢复已保存目标；不存在则回落根级
+    var targetRow = null;
+    if (initialId) {
+      for (var i = 0; i < listEl.children.length; i++) {
+        if (listEl.children[i].dataset.id === initialId) { targetRow = listEl.children[i]; break; }
+      }
+    }
+    select(targetRow || root, targetRow ? initialId : "");
+  }
+
+  function select(rowEl, id) {
+    chosenId = id;
+    var rows = listEl.querySelectorAll(".col");
+    Array.prototype.forEach.call(rows, function (r) { r.classList.toggle("selected", r === rowEl); });
+    updatePath();
+  }
+  function updatePath() {
+    var p = document.getElementById("sel-path");
+    if (!p) return;
+    if (!chosenId) { p.textContent = L.target_path_none || ""; return; }
+    var path = "";
+    for (var i = 0; i < collections.length; i++) {
+      if (collections[i].id === chosenId) { path = collections[i].path || chosenId; break; }
+    }
+    p.textContent = (L.target_path_prefix || "") + path;
+  }
+
+  function showState(text) {
+    var s = document.getElementById("state");
+    if (s) s.textContent = text;
+    document.getElementById("shell").classList.add("syncing");
+  }
+
+  document.getElementById("btn-ok").addEventListener("click", function () {
+    if (this.disabled) return;
+    post({ op: "sync-target-chosen", selectedId: chosenId, createSubDirectory: subDirEl.checked });
+    var s = document.getElementById("state");
+    var spinner = L.target_syncing || "";
+    if (s) s.textContent = spinner;
+    document.getElementById("shell").classList.add("syncing");
+  });
+  document.getElementById("btn-cancel").addEventListener("click", function () {
+    post({ op: "sync-target-cancel" });
+  });
+
+  if (window.openidea && openidea.onMessage) {
+    openidea.onMessage(function (text) {
+      try {
+        var msg = JSON.parse(text);
+        if (msg.op === "boot") {
+          applyLabels(msg.labels);
+          renderMeta(msg.workspaceName, msg.branchName, msg.labels);
+          collections = msg.collections || [];
+          subDirEl.checked = !!msg.createSubDir;
+          render(msg.savedTargetId || "");
+          document.getElementById("btn-ok").disabled = false;
+          return;
+        }
+        if (msg.op === "synced") {
+          var done = (msg.ok ? (L.target_done || "") : (L.target_failed || "")) + " " + (msg.text || "");
+          showState(done);
+          return;
+        }
+        if (msg.op === "error") {
+          showState((L.target_error || "") + " " + (msg.text || ""));
+          return;
+        }
+      } catch (e) {}
+    });
+  }
+  // 页面就绪：请求 boot（集合层级 + 文案 + 当前配置）
+  post({ op: "target-ready" });
+})();
+</script>
+</body>
+</html>

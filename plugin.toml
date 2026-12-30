@@ -159,6 +159,17 @@ width = 780
 height = 340
 popup = true
 
+# 同步目标选择浮层（对齐旧插件 TargetPickerDialog：工作空间/分支回显 +
+# 集合树选目标 + 「以项目名生成子目录」复选框；web/target.html 静态页，
+# Rust 端 boot 下发集合层级，确定后回传目标集合与子目录开关）。
+[[contributes.dialogs]]
+id = "myhope-target-dialog"
+title = "MyHope Sync: Select Sync Target"
+web = "web/target.html"
+width = 520
+height = 420
+popup = true
+
 # 自绘设置面板（复刻旧插件设置页：服务器配置/同步目标/自动PR/语言/日志）
 [[contributes.views]]
 id = "myhope-settings"
