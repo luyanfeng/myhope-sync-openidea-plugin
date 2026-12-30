@@ -65,3 +65,15 @@ scope: plugin.toml capabilities + settings_saved 文案
 修复: 移除 net:setting:serverUrl/net.http:setting:serverUrl，仅留 net:ask；应用文案改 settings_saved
 验证: cargo test 156/0；build/check 通过；integration_check 真实 token 连通 127.0.0.1:3462 全通过
 下一步: 用户重装 dist/myhope-sync.oiplugin，首次验证选 Always allow
+
+## 2026-12-30 复检：net:ask 从设置面板永不弹窗（SDK 硬约束）
+scope: plugin.toml capabilities
+再报错后复核 SDK v0.1.63 源码，确认 net:ask 失效不是版本/重装问题而是设计：
+- ViewEvent::Message -> user_invoked=false（runtime.rs view_event 3037 行）
+- ask_net: client = user_invoked.then(..) -> None（wit_host.rs 692 行）
+- 宿主 net_ask: client=None -> Ok(None) 不弹窗直接拒绝
+- net:setting 需 schema 值+SDK 设置页批准；插件 API 仅只读 settings.get，写不了 schema
+修法: 静态 grant net:localhost/net:127.0.0.1（loopback http 保留 net: 规则），
+      面板/后台/搜索全路径直接放行；保留 net:ask（命令路径弹）+net:setting（SDK 页批准接任意 host）。
+验证: cargo test 156/0；check/build 通过；0f5a138 已推送
+下一步: 用户重装 dist/myhope-sync.oiplugin，localhost/127.0.0.1 即通；远程 host 需在 SDK 设置页批准
