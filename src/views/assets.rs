@@ -244,16 +244,18 @@ pub const PANEL_JS: &str = r#"
   });
   document.addEventListener("click", function () { projectPop.classList.remove("open"); columnPop.classList.remove("open"); });
 
-  // 全选/反选
+  // 全选/反选（作用范围=当前可见行，与旧插件 selectAll/invertSelection 一致；改完重绘勾选态）
   document.getElementById("btn-select-all").addEventListener("click", function () {
     var list = visibleSortedRows();
     list.forEach(function (r) { checked[r.key] = true; });
-    renderStats(list); persistState();
+    render();
+    persistState();
   });
   document.getElementById("btn-invert").addEventListener("click", function () {
     var list = visibleSortedRows();
     list.forEach(function (r) { if (checked[r.key]) delete checked[r.key]; else checked[r.key] = true; });
-    renderStats(list); persistState();
+    render();
+    persistState();
   });
 
   // ---- 过滤条 ----

@@ -685,16 +685,28 @@ impl MyHopeViews {
         Ok(())
     }
 
-    /// 面板「检查同步」：只读比对服务端快照，填充各端点状态列。
+    /// 面板「检查同步」（对齐旧插件 onCheckSyncStatus）：只读比对服务端快照。
+    /// 只检查**勾选**的端点；不复扫、不刷新整表，仅更新勾选行的状态列（未勾选保持原状）。
     fn check_scan_statuses(&mut self) -> Result<(), Error> {
         let model_groups = {
             let scan = self.scan.as_ref().ok_or_else(|| Error::from("尚未扫描，无法检查"))?;
-            bridge::controller_groups(&scan.groups)
+            let checked: BTreeSet<String> = self.panel.snapshot.checked.iter().cloned().collect();
+            if checked.is_empty() {
+                self.toast("未勾选任何端点，无法检查")?;
+                return Ok(());
+            }
+            let filtered = bridge::filter_groups_by_keys(&scan.groups, &checked);
+            if filtered.is_empty() {
+                self.toast("勾选的端点已不在扫描结果中，请先刷新")?;
+                return Ok(());
+            }
+            let groups = bridge::controller_groups(&filtered);
+            if groups.iter().all(|g| g.endpoints.is_empty()) {
+                self.toast("没有可检查的端点")?;
+                return Ok(());
+            }
+            groups
         };
-        if model_groups.is_empty() || model_groups.iter().all(|g| g.endpoints.is_empty()) {
-            self.toast("没有可检查的端点")?;
-            return Ok(());
-        }
         let target = Self::current_target_collection();
 
         let mut client = service::build_client().map_err(|e| Error::from(e))?;
@@ -714,7 +726,10 @@ impl MyHopeViews {
                     .values()
                     .filter(|s| **s == SyncStatus::UNSYNCED)
                     .count();
-                self.statuses = statuses;
+                // 只更新勾选行的状态（旧插件：keyToStatus 仅覆盖已勾选行）。
+                for (key, st) in statuses {
+                    self.statuses.insert(key, st);
+                }
                 host::refresh_view(PANEL_VIEW);
                 self.toast(&format!(
                     "检查完成：已同步 {synced}，已修改 {modified}，未同步 {unsynced}"
@@ -2081,11 +2096,35 @@ public class UserController {
         let invocation = host.invocation();
         views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        // 勾选一个端点再检查（旧插件 onCheckSyncStatus 只查勾选行）
+        let scan = views.scan.as_ref().unwrap();
+        let group = &scan.groups[0];
+        let key = endpoint_key(group, &group.endpoints[0]);
+        views.handle_panel(
+            ClientMessage::State {
+                state: UiSnapshot { checked: vec![key.clone()], ..UiSnapshot::default() },
+            },
+            &invocation,
+        ).unwrap();
         views.handle_panel(ClientMessage::CheckSync, &invocation).unwrap();
-        // 服务端空快照 → 全部未同步，且面板已刷新
+        // 服务端空快照 → 勾选行全部未同步，且面板已刷新
         assert!(!views.statuses.is_empty(), "statuses 应非空");
         assert!(views.statuses.values().all(|s| *s == SyncStatus::UNSYNCED));
         assert!(host.refreshed_views().contains(&PANEL_VIEW.to_string()));
+    }
+
+    #[test]
+    fn check_sync_without_checked_rows_toasts_and_skips() {
+        let host = mock_project_online();
+        let mut views = MyHopeViews::default();
+        let invocation = host.invocation();
+        views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
+        views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        // 未勾选任何行 → 提示且不发网络请求（对齐旧插件 noSelection 提示）
+        views.handle_panel(ClientMessage::CheckSync, &invocation).unwrap();
+        assert!(views.statuses.is_empty(), "未勾选不应填入任何状态");
+        assert!(host.view_messages().iter().any(|(v, m)| v == PANEL_VIEW && m.contains("toast")));
+        assert_eq!(host.fetches(), 0, "未勾选不应发起请求");
     }
 
     #[test]
@@ -2109,6 +2148,16 @@ public class UserController {
         let invocation = host.invocation();
         views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 10 }), &invocation).unwrap();
+        // 勾选一个端点：分支缺失的错误得在走到网络比对后才出现
+        let scan = views.scan.as_ref().unwrap();
+        let group = &scan.groups[0];
+        let key = endpoint_key(group, &group.endpoints[0]);
+        views.handle_panel(
+            ClientMessage::State {
+                state: UiSnapshot { checked: vec![key.clone()], ..UiSnapshot::default() },
+            },
+            &invocation,
+        ).unwrap();
         views.handle_panel(ClientMessage::CheckSync, &invocation).unwrap();
         // 分支不存在 → 状态未填，弹错误通知
         assert!(views.statuses.is_empty());
