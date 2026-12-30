@@ -6,13 +6,29 @@
 <style>
 :root { color-scheme: light dark; }
 * { box-sizing: border-box; }
+/* 弹窗：整体不滚，表单在 .scroll 内滚动；底栏固定，避免被内容推走 */
 html, body { margin: 0; padding: 0; height: 100%; }
+html { overflow: hidden; }
 body {
+  display: flex; flex-direction: column;
   font-family: var(--openidea-font-ui, system-ui, "Segoe UI", sans-serif);
   font-size: var(--openidea-font-size, 13px);
   color: var(--openidea-fg, #1f2328);
   background: var(--openidea-bg, #ffffff);
 }
+/* 表单滚动区（弹窗高度不够时只滚这里，footer 始终可见） */
+.scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+}
+/* 细圆角滚动条，跟随主题（对齐宿主 overlay scrollbar），暗色下用亮灰 */
+* { scrollbar-width: thin; scrollbar-color: var(--openidea-fg-muted, #6e7781) transparent; }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--openidea-fg-muted, #6e7781); border-radius: 7px;
+  border: 3px solid transparent; background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--openidea-fg, #1f2328); background-clip: padding-box; }
 .pad { padding: 10px 16px 16px; }
 .group { margin: 14px 0 4px; }
 .group > .hdr {
@@ -49,14 +65,15 @@ button:disabled { opacity: .5; cursor: default; }
 .status.err { color: var(--openidea-error, #cf222e); }
 .status.busy { color: var(--openidea-fg-muted, #6e7781); }
 .footer {
-  position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 8px;
+  display: flex; justify-content: flex-end; gap: 8px;
   padding: 10px 16px; border-top: 1px solid var(--openidea-border, #dfe1e5);
-  background: var(--openidea-bg, #ffffff);
+  background: var(--openidea-bg, #ffffff); flex: 0 0 auto;
 }
 .hidden { display: none !important; }
 </style>
 </head>
 <body>
+<div class="scroll">
 <div class="pad">
   <div class="group">
     <div class="hdr" data-i18n="settings_group_server"></div>
@@ -152,6 +169,7 @@ button:disabled { opacity: .5; cursor: default; }
     <div class="hdr" data-i18n="settings_group_note"></div>
     <div class="comment" style="margin-left:0" data-i18n="settings_note"></div>
   </div>
+</div>
 </div>
 <div class="footer">
   <button id="apply-btn" class="primary" data-i18n="settings_apply"></button>

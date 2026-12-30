@@ -67,7 +67,9 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* ---- 表格 ---- */
 .tablewrap { flex: 1 1 auto; overflow: auto; position: relative; }
-table.grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: max-content; min-width: 100%; }
+/* fixed 布局下列宽由 <col>/首行 cell 决定；不能用 max-content（会被内容重算、拖拽失效），
+   表宽=列宽和，窄于容器时由 tablewrap 横向滚动 */
+table.grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: auto; }
 thead th {
   position: sticky; top: 0; z-index: 3;
   background: var(--openidea-bg-elevated, #f6f7f8);
@@ -130,7 +132,6 @@ thead th .col-resize {
 /* 表头 hover 或拖拽时高亮分隔条，提示该处可拖拽调宽 */
 thead th:hover .col-resize { background: var(--openidea-accent, #3574f0); opacity: .45; }
 thead th .col-resize.dragging, thead th .col-resize:hover { opacity: .9; }
-table.grid colgroup col { width: auto; }
 td.empty-row, th.empty-row { text-align: center; color: var(--openidea-fg-muted, #656d76); padding: 20px 8px; }
 
 /* ---- 上下文菜单 ---- */
@@ -331,13 +332,37 @@ pub const PANEL_JS: &str = r#"
   // ---- 排序 ----
   var headerRow = document.getElementById("headrow");
   var colGroup = document.getElementById("colgroup");
+  // 列宽（优先取用户已调整值）
+  function colW(c) { return widths[c.id] || c.width; }
+  // sticky 左固定列的左偏移 = 其之前可见列的宽度和（含边框），供 col-index/col-check 左右滚动固定
+  function leftOf(id) {
+    var sum = 0;
+    for (var k = 0; k < columns.length; k++) {
+      var cc = columns[k];
+      if (hidden[cc.id]) continue;
+      if (cc.id === id) return sum;
+      sum += colW(cc) + 1;
+    }
+    return sum;
+  }
+  // 拖拽实时驱动列宽：当前列全部 td；index 变宽时联动 col-check 的 sticky 左偏移
+  function setColWidth(c, w) {
+    var px = w + "px";
+    widths[c.id] = w;
+    Array.prototype.forEach.call(tbody.querySelectorAll("td.col-" + c.id), function (td) { td.style.width = px; });
+    if (c.id === "index") {
+      var l = leftOf("check") + "px";
+      Array.prototype.forEach.call(tbody.querySelectorAll("td.col-check"), function (td) { td.style.left = l; });
+      var thc = headerRow.querySelector("th.col-check"); if (thc) thc.style.left = l;
+    }
+  }
   function renderHeader() {
-    // 列宽由 <colgroup> 的 <col> 驱动（table-layout: fixed 下最可靠；拖拽后数据列随动）
+    // 列宽三处同步：<col>、表头 th、数据行 td（fixed 布局下拖拽/持久化恢复都生效）
     var visible = columns.filter(function (c) { return !hidden[c.id]; });
     colGroup.textContent = "";
     visible.forEach(function (c) {
       var col = document.createElement("col");
-      col.style.width = ((widths[c.id] || c.width) || 0) + "px";
+      col.style.width = colW(c) + "px";
       colGroup.appendChild(col);
     });
     headerRow.textContent = "";
@@ -345,20 +370,24 @@ pub const PANEL_JS: &str = r#"
       var th = el("th", "col-" + c.id, (c.title || c.id) + (sortCol === c.id ? (sortDesc ? " ↓" : " ↑") : ""));
       if (c.id === "index") th.classList.add("col-index");
       if (c.id === "check") th.classList.add("col-check");
+      th.style.width = colW(c) + "px";
+      if (c.id === "check") th.style.left = leftOf("check") + "px";
       th.addEventListener("click", function (e) {
         if (e.target.classList.contains("col-resize")) return;
         if (sortCol === c.id) sortDesc = !sortDesc; else { sortCol = c.id; sortDesc = false; }
         renderHeader(); render(); persistState();
       });
       var drag = el("div", "col-resize");
+      var startW = colW(c);
       drag.addEventListener("mousedown", function (ev) {
         ev.preventDefault(); ev.stopPropagation();
-        var startX = ev.clientX, startW = widths[c.id] || c.width;
         drag.classList.add("dragging");
         function move(me) {
-          var w = Math.max(c.min || 32, startW + me.clientX - startX);
-          widths[c.id] = Math.round(w);
-          if (colGroup.children[i]) colGroup.children[i].style.width = w + "px";
+          var w = Math.max(c.min || 32, startW + me.clientX - ev.clientX);
+          var col = colGroup.children[i];
+          if (col) col.style.width = w + "px";
+          th.style.width = w + "px";
+          setColWidth(c, Math.round(w));
         }
         function up() {
           drag.classList.remove("dragging");
@@ -427,6 +456,8 @@ pub const PANEL_JS: &str = r#"
       var cell = function (c) {
         var td = el("td", "col-" + c.id);
         td.dataset.copy = "";
+        td.style.width = colW(c) + "px";
+        if (c.id === "check") td.style.left = leftOf("check") + "px";
         if (c.id === "index") { td.textContent = String(idx + 1); td.dataset.copy = String(idx + 1); }
         else if (c.id === "check") {
           var cb = el("input"); cb.type = "checkbox"; cb.style.transform = "translateY(1px)";
