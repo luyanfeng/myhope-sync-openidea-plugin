@@ -13,6 +13,7 @@ MyHope Sync —— OpenIDEA（Rust SDK/WASM）插件工程，旧 IntelliJ 插件
 CARGO_BUILD_JOBS=10 cargo test --lib   # 原生单测（纯逻辑 + MockHost 集成）
 openidea-plugin build .                # 构建 dist/plugin.wasm
 openidea-plugin check .                # 清单/能力校验
+openidea-plugin pack . --out dist/myhope-sync.oiplugin   # 打包安装产物（默认写当前目录，须 --out 指定）
 openidea-plugin link                   # 链接到 OpenIDEA 调试
 ```
 
