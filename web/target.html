@@ -120,7 +120,12 @@ button:disabled { opacity: .5; cursor: default; }
   function svg() {
     return '<svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 2.5h4l1.5 2h7.5v9h-13z"/></svg>';
   }
-  function gap(n) { return '<span class="gap" style="width:' + (n * 14) + 'px"></span>'; }
+  // 返回真实 DOM 节点（appendChild 不接受字符串，否则集合树渲染中断）
+  function gap(n) {
+    var g = el("span", "gap", "");
+    g.style.width = (n * 14) + "px";
+    return g;
+  }
 
   function render(initialId) {
     listEl.textContent = "";
