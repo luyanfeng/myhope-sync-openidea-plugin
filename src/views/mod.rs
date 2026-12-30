@@ -906,7 +906,7 @@ impl MyHopeViews {
                     Ok(())
                 })();
                 match result {
-                    Ok(()) => self.post_settings_saved(self.labels().settings_verify_success),
+                    Ok(()) => self.post_settings_saved(self.labels().settings_saved),
                     Err(e) => self.post_settings_error(&e),
                 }
             }
@@ -1620,7 +1620,7 @@ public class UserController {
             .find(|(view, m)| view == SETTINGS_VIEW && m.contains("\"op\":\"settings-saved\""))
             .map(|(_, m)| m.clone())
             .expect("settings-saved posted");
-        assert_eq!(saved, r#"{"op":"settings-saved","text":"连接成功"}"#);
+        assert_eq!(saved, r#"{"op":"settings-saved","text":"设置已保存"}"#);
         assert_eq!(settings::server_url(), "https://saved.example");
         assert_eq!(settings::layered_language_or_global(), "zh-CN");
         assert_eq!(settings::layered_log_level_or_global(), "DEBUG");
