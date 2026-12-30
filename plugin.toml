@@ -14,12 +14,20 @@ required = ["project.read", "editor.read", "storage", "events"]
 optional = [
   "clipboard",
   "net:ask",
+  "net:localhost",
+  "net:127.0.0.1",
+  "net:setting:serverUrl",
+  "net.http:setting:serverUrl",
   "secrets",
 ]
 
 [capabilities.reasons]
 "clipboard" = "Copy endpoint URLs, paths, cURL commands and JSON templates to the system clipboard from the editor context menu and the endpoint table."
-"net:ask" = "Ask once before connecting to your MyHope Server host (the address you entered in Settings), so any HTTPS or local host works without re-declaring it in the manifest."
+"net:ask" = "Ask (from a command or context-menu action) before connecting to a host that is not declared here, so one-off HTTPS hosts work without a manifest change."
+"net:localhost" = "Connect to your MyHope Server on the same machine when its address is http://localhost:<port> (Settings verify, sync and search), without an approval dialog."
+"net:127.0.0.1" = "Connect to your MyHope Server on the same machine when its address is http://127.0.0.1:<port> (Settings verify, sync and search), without an approval dialog."
+"net:setting:serverUrl" = "Connect to the host set in the `serverUrl` setting over HTTPS, after it is approved once in Settings."
+"net.http:setting:serverUrl" = "Connect to the host set in the `serverUrl` setting over plain HTTP, after it is approved once in Settings."
 "secrets" = "Keep your MyHope API token in the system keychain; it is never shown as plain text."
 
 [[contributes.secrets]]
