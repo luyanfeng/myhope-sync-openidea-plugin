@@ -88,3 +88,12 @@ scope: plugin.toml / web/target.html / views(mod,protocol,i18n)
       由用户点外部关闭。
 验证: cargo test 158/0；check 2×dialogs；build/pack 通过（web/target.html 入包）
 提交: a48bac3
+
+## 2026-12-30 全选/反选失效 + 检查对齐旧插件
+scope: src/views/assets.rs / src/views/mod.rs
+问题: 全选/反选改 checked map 未重绘 → 视觉不生效；检查只对勾选行比对并只更新勾选行状态
+修法: 全选/反选改后 render() 重绘（作用域=当前可见行，同旧插件 selectAll/invertSelection）；
+      check_scan_statuses 改只取勾选端点，空勾选/勾选过期 toast 返回不发请求，结果只
+     insert 勾选行状态（未勾选保持原状，同旧插件 keyToStatus 仅覆盖勾选行）
+验证: cargo test 159/0；check/build/pack 通过
+提交: 62f0b07
