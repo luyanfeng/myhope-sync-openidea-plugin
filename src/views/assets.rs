@@ -91,7 +91,11 @@ td.col-check { background: var(--openidea-bg, #fff); }
    滚动时不被普通表头列(z3)或纵向滚动上来的 body 前两列(z2)覆盖 */
 thead th.col-index { position: sticky; top: 0; left: 0; z-index: 6; }
 thead th.col-check { position: sticky; top: 0; left: 56px; z-index: 6; }
-tbody tr:hover td { background: var(--openidea-bg-hover, rgba(127,127,127,.12)); }
+/* 整行 hover 高亮：显式带上状态底色列（st-synced/st-modified），
+   其特异性 (0,2,3) 高于状态色规则 (0,2,1)，保证绿/蓝底行 hover 也变色；离开即恢复状态色 */
+tbody tr:hover td,
+tbody tr:hover td.st-synced,
+tbody tr:hover td.st-modified { background: var(--openidea-bg-hover, rgba(127,127,127,.12)); }
 /* 选中行：蓝底 + 左侧强调条，显式覆盖状态底色，让选中始终可辨识 */
 tbody tr.selected td,
 tbody tr.selected td.st-synced,
