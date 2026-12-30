@@ -1,3 +1,5 @@
 /target
 /dist
 /*.oiplugin
+# 本地规划/进度文件（含开发记录，不进公共仓库）
+.planning/
