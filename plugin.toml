@@ -173,8 +173,8 @@ height = 420
 popup = true
 
 # 自绘设置面板（复刻旧插件设置页：服务器配置/同步目标/自动PR/语言/日志）
+# 不带图标：作为主面板的设置页呈现，不显得像独立插件。
 [[contributes.views]]
 id = "myhope-settings"
 title = "MyHope Sync: Settings"
-icon = "plugin"
 location = "right"

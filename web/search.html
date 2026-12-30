@@ -160,8 +160,8 @@ body {
     hits.forEach(function (h) {
       var row = el("div", "hit", "");
       row.dataset.key = h.key;
+      // 单行结果（对齐旧插件 EndpointRowRenderer：subtitle 隐藏，只渲染标题行）
       row.appendChild(el("div", "l1", h.lineHtml));
-      if (h.subHtml) row.appendChild(el("div", "l2", h.subHtml));
       row.addEventListener("click", function () {
         selectIndex(Array.prototype.indexOf.call(listEl.children, row));
       });
