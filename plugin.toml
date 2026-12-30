@@ -5,9 +5,10 @@ description = "Scan Spring Boot (Java) controllers and sync their REST endpoints
 authors = []
 engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
-activation = ["on-command:*", "on-view:myhope-panel", "on-view:myhope-settings"]
+activation = ["on-command:*", "on-language:java", "on-view:myhope-panel", "on-view:myhope-settings"]
 
 # 界面语言随用户设置（i18n 走 locales/），flags 保持精简。
+# on-language:java：编辑器右键的 MyHope 复制菜单在打开 Java 文件时即注册（对齐旧插件 CopyEndpointUrlGroup）。
 
 [capabilities]
 required = ["project.read", "project.write", "editor.read", "storage", "events"]
