@@ -34,11 +34,12 @@ Phase 3: Implementation
 - **Status:** done
 
 ### Phase 4: Testing & Verification
-- [x] cargo test --lib 全绿（151/0，含设置面板 state/save 与搜索弹窗 boot/reveal）
-- [ ] openidea-plugin build/check/pack
-- [ ] 老 schema 设置页与新面板取值一致性
-- **Status:** in_progress
+- [x] cargo test --lib 全绿（156/0，含设置面板 state/save/verify 与搜索弹窗 boot/reveal）
+- [x] openidea-plugin build/check 通过（1 dialog + 2 views + 10 commands）
+- [x] pack 通过（276.8KiB，含 web/search.html 静态页）
+- [x] 老 schema 设置页保留作兼容，新面板取值经分层读写层一致
+- **Status:** done
 
 ### Phase 5: Delivery
-- [ ] commit + push + 告知重装验证
-- **Status:** pending
+- [x] commit + push（49f6407 main）+ 告知重装验证
+- **Status:** done
