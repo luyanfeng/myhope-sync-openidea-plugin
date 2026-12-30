@@ -185,7 +185,9 @@ public class UserController {
         let view = plugin.render(PANEL_VIEW, None, &_host.invocation()).unwrap();
         let Body::Html(html) = view.body else { panic!("expected Html body") };
         assert!(html.contains("__MYHOPE__"));
-        assert!(html.contains("toolbar"));
+        assert!(html.contains("row-actions"));
+        assert!(html.contains("row-filter"));
+        assert!(html.contains("row-batch"));
     }
 
     #[test]

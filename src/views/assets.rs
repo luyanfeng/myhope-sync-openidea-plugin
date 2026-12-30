@@ -33,12 +33,16 @@ button.primary {
 button:disabled { opacity: .5; cursor: default; }
 .spacer { flex: 1; }
 
-/* ---- 顶部操作条 ---- */
-.toolbar, .filterbar, .actionbar {
+/* ---- 顶部操作区：三行（对齐旧插件：操作行 / 过滤行 / 选择行）---- */
+.row-actions, .row-filter, .row-batch {
   display: flex; align-items: center; gap: 6px;
-  padding: 6px 8px; border-bottom: 1px solid var(--openidea-border, #e5e7eb);
-  flex: 0 0 auto;
+  padding: 4px 8px; flex: 0 0 auto;
 }
+.row-filter, .row-batch { padding-top: 0; }
+.row-batch { padding-bottom: 6px; }
+.row-batch .sel-label { color: var(--openidea-fg-muted, #656d76); white-space: nowrap; }
+/* 选中/未选/同步统计（行3，对齐旧插件第3行 statsLabel） */
+.stats { white-space: nowrap; color: var(--openidea-fg-muted, #656d76); font-size: 12px; }
 .popup-anchor { position: relative; }
 .popup {
   position: absolute; top: calc(100% + 4px); left: 0; z-index: 20;
@@ -53,13 +57,13 @@ button:disabled { opacity: .5; cursor: default; }
 .popup .pm.checked::before { content: "✓ "; color: var(--openidea-accent, #0969da); }
 .popup .hd { display: flex; gap: 4px; border-bottom: 1px solid var(--openidea-border,#e5e7eb); padding-bottom: 4px; margin-bottom: 4px; }
 
-/* ---- 过滤条 ---- */
-.filterbar input[type="text"] {
+/* ---- 过滤行 ---- */
+.row-filter input[type="text"] {
   flex: 0 1 260px; min-width: 120px; padding: 4px 8px;
   border: 1px solid var(--openidea-border, #d1d5da); border-radius: 4px;
   background: var(--openidea-bg-input, #fff); color: var(--openidea-fg, #1f2328);
 }
-.filterbar label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.row-filter label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 
 /* ---- 表格 ---- */
 .tablewrap { flex: 1 1 auto; overflow: auto; position: relative; }
@@ -117,10 +121,16 @@ tbody td.col-check.selected { background: var(--openidea-bg-selected, rgba(9,105
 [data-theme="dark"] .m-DELETE { color: #e87979; }
 
 td.col-parameters { font-family: var(--openidea-font-mono, ui-monospace, monospace); font-size: 12px; color: var(--openidea-fg-muted, #52575d); }
-th .col-resize {
-  position: absolute; top: 0; right: -3px; width: 6px; height: 100%; cursor: col-resize;
-}
+/* 列宽拖拽：表头右缘拖拽条（col-resize）。列宽由 <colgroup> 驱动，见 renderHeader。 */
 th { position: relative; }
+thead th .col-resize {
+  position: absolute; top: 0; right: -3px; width: 9px; height: 100%;
+  cursor: col-resize; z-index: 7; border-radius: 2px;
+}
+/* 表头 hover 或拖拽时高亮分隔条，提示该处可拖拽调宽 */
+thead th:hover .col-resize { background: var(--openidea-accent, #3574f0); opacity: .45; }
+thead th .col-resize.dragging, thead th .col-resize:hover { opacity: .9; }
+table.grid colgroup col { width: auto; }
 td.empty-row, th.empty-row { text-align: center; color: var(--openidea-fg-muted, #656d76); padding: 20px 8px; }
 
 /* ---- 上下文菜单 ---- */
@@ -142,7 +152,6 @@ td.empty-row, th.empty-row { text-align: center; color: var(--openidea-fg-muted,
 /* 同步结果等长文案在 #status 过长时省略号截断，避免把右侧统计挤出视口（body overflow:hidden） */
 .statusbar #status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .statusbar .spacer { flex: 1 1 0; min-width: 0; }
-.statusbar #stats { flex: 0 0 auto; white-space: nowrap; }
 .statusbar .hint { color: var(--openidea-fg-muted, #656d76); font-size: 11px; }
 .statusbar .time { color: var(--openidea-fg-muted, #656d76); font-size: 11px; }
 "#;
@@ -321,14 +330,21 @@ pub const PANEL_JS: &str = r#"
 
   // ---- 排序 ----
   var headerRow = document.getElementById("headrow");
+  var colGroup = document.getElementById("colgroup");
   function renderHeader() {
+    // 列宽由 <colgroup> 的 <col> 驱动（table-layout: fixed 下最可靠；拖拽后数据列随动）
+    var visible = columns.filter(function (c) { return !hidden[c.id]; });
+    colGroup.textContent = "";
+    visible.forEach(function (c) {
+      var col = document.createElement("col");
+      col.style.width = ((widths[c.id] || c.width) || 0) + "px";
+      colGroup.appendChild(col);
+    });
     headerRow.textContent = "";
-    columns.forEach(function (c) {
-      if (hidden[c.id]) return;
+    visible.forEach(function (c, i) {
       var th = el("th", "col-" + c.id, (c.title || c.id) + (sortCol === c.id ? (sortDesc ? " ↓" : " ↑") : ""));
       if (c.id === "index") th.classList.add("col-index");
       if (c.id === "check") th.classList.add("col-check");
-      th.style.width = (widths[c.id] || c.width) + "px";
       th.addEventListener("click", function (e) {
         if (e.target.classList.contains("col-resize")) return;
         if (sortCol === c.id) sortDesc = !sortDesc; else { sortCol = c.id; sortDesc = false; }
@@ -338,12 +354,14 @@ pub const PANEL_JS: &str = r#"
       drag.addEventListener("mousedown", function (ev) {
         ev.preventDefault(); ev.stopPropagation();
         var startX = ev.clientX, startW = widths[c.id] || c.width;
+        drag.classList.add("dragging");
         function move(me) {
-          var w = Math.max((c.id === "index" ? 32 : 40), startW + me.clientX - startX);
+          var w = Math.max(c.min || 32, startW + me.clientX - startX);
           widths[c.id] = Math.round(w);
-          th.style.width = w + "px";
+          if (colGroup.children[i]) colGroup.children[i].style.width = w + "px";
         }
         function up() {
+          drag.classList.remove("dragging");
           document.removeEventListener("mousemove", move);
           document.removeEventListener("mouseup", up);
           persistState();
@@ -547,31 +565,40 @@ pub fn panel_document(boot_json: &str, labels: &crate::views::i18n::Labels, them
 </style>
 </head>
 <body>
-<div class="toolbar">
+<!-- 操作行（对齐旧插件 buttonPanel）：项目选择 + 刷新 ... 设置 -->
+<div class="row-actions">
   <div class="popup-anchor" id="project-anchor">
     <button id="btn-projects">{project_all}</button>
     <div class="popup" id="project-pop"></div>
   </div>
   <button id="btn-refresh">{button_refresh}</button>
   <span class="spacer"></span>
-  <button id="btn-sync">{button_sync_selected}</button>
-  <button id="btn-check">{button_check_sync}</button>
-  <button id="btn-export">{button_export}</button>
+  <button id="btn-settings">{button_settings}</button>
+</div>
+<!-- 过滤行（对齐旧插件 filterToolbar）：搜索 + 仅已同步 + 设置列显隐 -->
+<div class="row-filter">
+  <input type="text" id="filter" placeholder="{filter_placeholder}">
+  <label><input type="checkbox" id="synced-only"> {filter_synced_only}</label>
   <div class="popup-anchor" id="column-anchor">
     <button id="btn-columns">{button_columns}</button>
     <div class="popup" id="column-pop"></div>
   </div>
-  <button id="btn-settings">{button_settings}</button>
+  <span class="spacer"></span>
 </div>
-<div class="filterbar">
-  <span>{button_select_label}</span>
+<!-- 选择行（对齐旧插件 selectionToolbar）：选择/全选/反选/检查同步/同步选中/统计 ... 导出 -->
+<div class="row-batch">
+  <span class="sel-label">{button_select_label}</span>
   <button id="btn-select-all">{button_select_all}</button>
   <button id="btn-invert">{button_invert}</button>
-  <input type="text" id="filter" placeholder="{filter_placeholder}">
-  <label><input type="checkbox" id="synced-only"> {filter_synced_only}</label>
+  <button id="btn-check">{button_check_sync}</button>
+  <button id="btn-sync">{button_sync_selected}</button>
+  <span id="stats" class="stats"></span>
+  <span class="spacer"></span>
+  <button id="btn-export">{button_export}</button>
 </div>
 <div class="tablewrap">
   <table class="grid">
+    <colgroup id="colgroup"></colgroup>
     <thead><tr id="headrow"></tr></thead>
     <tbody id="tbody"></tbody>
   </table>
@@ -580,7 +607,6 @@ pub fn panel_document(boot_json: &str, labels: &crate::views::i18n::Labels, them
   <span id="status"></span>
   <span class="hint">{status_copy_hint}</span>
   <span class="spacer"></span>
-  <span id="stats"></span>
   <span class="time" id="time"></span>
 </div>
 <div class="ctxmenu" id="ctxmenu"></div>

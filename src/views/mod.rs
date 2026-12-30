@@ -250,6 +250,7 @@ impl MyHopeViews {
                 title: column_title(&labels, c.id),
                 toggleable: c.toggleable,
                 width: c.default_width,
+                min: c.min_width,
             }).collect(),
             selected_projects: &self.panel.snapshot.projects,
             projects: &modules,
@@ -1419,6 +1420,8 @@ struct ColumnPayload<'a> {
     title: &'a str,
     toggleable: bool,
     width: u32,
+    /// 拖拽调宽的宽度下限（对应 `panel::COLUMNS` 的 min_width）。
+    min: u32,
 }
 
 /// 面板 boot 的文案（JS 直接读取的部分）。
@@ -1801,7 +1804,9 @@ public class UserController {
         views.handle_panel(ClientMessage::Ready, &invocation).unwrap();
         let view = views.render(PANEL_VIEW, Some(Viewport { first_row: 0, rows: 100 }), &invocation).unwrap();
         let Body::Html(html) = view.body else { panic!("expected Html body") };
-        assert!(html.contains("toolbar"));
+        assert!(html.contains("row-actions"));
+        assert!(html.contains("row-filter"));
+        assert!(html.contains("row-batch"));
         assert!(html.contains("tablewrap"));
         assert!(html.contains("__MYHOPE__"));
         assert!(html.contains("/api/users/list"));
