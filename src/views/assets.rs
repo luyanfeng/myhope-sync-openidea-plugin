@@ -81,8 +81,12 @@ tbody td {
 th.col-index, td.col-index { position: sticky; left: 0; z-index: 2; background: var(--openidea-bg-elevated, #f6f7f8); text-align: center; }
 th.col-check, td.col-check { position: sticky; left: 56px; z-index: 2; background: var(--openidea-bg-elevated, #f6f7f8); text-align: center; }
 td.col-check { background: var(--openidea-bg, #fff); }
-tbody tr.selected td { background: var(--openidea-bg-selected, rgba(9,105,218,.14)); }
-tbody td.col-check.selected { background: var(--openidea-bg-selected, rgba(9,105,218,.14)); }
+tbody tr:hover td { background: var(--openidea-bg-hover, rgba(127,127,127,.12)); }
+/* 选中行：蓝底 + 左侧强调条，显式覆盖状态底色，让选中始终可辨识 */
+tbody tr.selected td,
+tbody tr.selected td.st-synced,
+tbody tr.selected td.st-modified { background: var(--openidea-bg-selected, rgba(9,105,218,.30)); box-shadow: inset 3px 0 0 var(--openidea-accent, #0969da); }
+tbody td.col-check.selected { background: var(--openidea-bg-selected, rgba(9,105,218,.30)); }
 
 /* 状态底色（SYNCED 绿 / MODIFIED 蓝-黄） */
 [data-theme="light"] td.st-synced { background: #e8fae8; }
